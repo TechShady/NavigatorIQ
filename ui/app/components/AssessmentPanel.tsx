@@ -1079,7 +1079,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const trafficCount = heatMetrics
     ? heatMetrics.filter((m) => m.isTraffic && assessment.bucketDetails.some((bd) => bd.metrics.some((mm) => mm.label === m.label))).length
     : 0;
-  const total = assessment.redItems.length + assessment.yellowItems.length + assessment.greenItems.length + trafficCount;
+  const total = assessment.redItems.length + assessment.yellowItems.length + assessment.greenItems.length;
   const hasHeat = assessment.heatScores.length > 1;
   const selectedDetail: HeatBucketDetail | null =
     selectedBucket !== null && assessment.bucketDetails[selectedBucket]
@@ -1139,7 +1139,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
         controls={timeframeId}
         onToggle={() => setTimeframeOpen(v => !v)}
         summary={
-          <span title="Assessment item counts, not hotness scores. Total also includes traffic metrics." style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+          <span title="Assessment item counts: Critical + Warning + Healthy." style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
             {[{ v: assessment.redItems.length, label: "Critical", color: "#F87171" }, { v: assessment.yellowItems.length, label: "Warning", color: "#FBBF24" }, { v: assessment.greenItems.length, label: "Healthy", color: "#34D399" }, { v: total, label: "Total", color: "#d0d8e8" }].map((s) => (
               <span key={s.label} style={{ fontSize: 12, fontWeight: 600, color: s.color, whiteSpace: "nowrap" }}>{s.v} {s.label}</span>
             ))}
