@@ -18,10 +18,8 @@ const REPO_URL = "https://github.com/TechShady/NavigatorIQ";
 const BLUE = "#4589FF";
 
 export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPersonaId = "developer", onApply, personaHealth }: PersonaPickerModalProps) {
-  const versionKey = `iq-persona-v${appVersion}`;
   const everKey = "iq-persona-ever";
 
-  const versionState = useUserAppState({ key: versionKey });
   const everState = useUserAppState({ key: everKey });
   const { execute: saveState } = useSetUserAppState();
 
@@ -31,17 +29,15 @@ export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPers
   const [hoverBtn, setHoverBtn] = useState(false);
 
   useEffect(() => {
-    if (versionState.isLoading || everState.isLoading) return;
-    if (versionState.data?.value === "seen") return;
+    if (everState.isLoading) return;
     const prevPersona = everState.data?.value as PersonaId | undefined;
     setIsNewUser(!prevPersona);
     if (prevPersona) setSelectedId(prevPersona);
     else setSelectedId(defaultPersonaId);
     setVisible(true);
-  }, [versionState.isLoading, versionState.data?.value, everState.isLoading, everState.data?.value, defaultPersonaId]);
+  }, [everState.isLoading, everState.data?.value, defaultPersonaId]);
 
   const handleContinue = () => {
-    saveState({ key: versionKey, body: { value: "seen" } });
     saveState({ key: everKey, body: { value: selectedId } });
     onApply(selectedId);
     setVisible(false);
