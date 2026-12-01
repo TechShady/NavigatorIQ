@@ -584,6 +584,7 @@ export function NavigatorIQ() {
         personas={allPersonas}
         defaultPersonaId={(settings.global?.defaultPersona) ?? "developer"}
         onApply={handlePersonaApply}
+        personaHealth={personaHealthMap}
       />
 
       {/* ── Header ── */}
@@ -836,7 +837,7 @@ function PersonaChip({ persona, personas, onSelect, personaHealth }: PersonaChip
         <div style={{ position: "absolute", top: "calc(100% + 8px)", left: 0, background: "#0f1422", border: "1px solid rgba(69,137,255,0.25)", borderRadius: 10, padding: 8, zIndex: 1000, minWidth: 220, boxShadow: "0 8px 32px rgba(0,0,0,0.6)" }}>
           {personas.map((p) => {
             const health = personaHealth?.[p.id];
-            const dotCol = health === "red" ? "#EF4444" : health === "yellow" ? "#F59E0B" : null;
+            const dotCol = health === "red" ? "#EF4444" : health === "yellow" ? "#F59E0B" : health === "green" ? "#10B981" : null;
             return (
               <button
                 key={p.id}

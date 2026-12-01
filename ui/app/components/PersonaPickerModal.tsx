@@ -9,6 +9,7 @@ interface PersonaPickerModalProps {
   personas: PersonaDef[];
   defaultPersonaId?: PersonaId;
   onApply: (personaId: PersonaId) => void;
+  personaHealth?: Record<string, "red" | "yellow" | "green">;
 }
 
 const APP_NAME = "NavigatorIQ Launcher";
@@ -16,7 +17,7 @@ const APP_DESC = "Persona-driven operational intelligence for Dynatrace. Select 
 const REPO_URL = "https://github.com/TechShady/NavigatorIQ";
 const BLUE = "#4589FF";
 
-export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPersonaId = "developer", onApply }: PersonaPickerModalProps) {
+export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPersonaId = "developer", onApply, personaHealth }: PersonaPickerModalProps) {
   const versionKey = `iq-persona-v${appVersion}`;
   const everKey = "iq-persona-ever";
 
@@ -90,8 +91,13 @@ export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPers
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               {personas.map((p) => {
                 const active = selectedId === p.id;
+                const health = personaHealth?.[p.id];
+                const dotCol = health === "red" ? "#EF4444" : health === "yellow" ? "#F59E0B" : health === "green" ? "#10B981" : null;
                 return (
-                  <button key={p.id} onClick={() => setSelectedId(p.id)} style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", padding: "10px 12px", borderRadius: 8, cursor: "pointer", background: active ? "rgba(69,137,255,0.18)" : "rgba(255,255,255,0.04)", border: `1px solid ${active ? "rgba(69,137,255,0.6)" : "rgba(255,255,255,0.1)"}`, color: "#fff", textAlign: "left", transition: "all 0.15s", boxShadow: active ? "0 0 12px rgba(69,137,255,0.15)" : "none" }}>
+                  <button key={p.id} onClick={() => setSelectedId(p.id)} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "flex-start", padding: "10px 12px", borderRadius: 8, cursor: "pointer", background: active ? "rgba(69,137,255,0.18)" : "rgba(255,255,255,0.04)", border: `1px solid ${active ? "rgba(69,137,255,0.6)" : "rgba(255,255,255,0.1)"}`, color: "#fff", textAlign: "left", transition: "all 0.15s", boxShadow: active ? "0 0 12px rgba(69,137,255,0.15)" : "none" }}>
+                    {dotCol && (
+                      <div style={{ position: "absolute", top: 7, right: 7, width: 7, height: 7, borderRadius: "50%", background: dotCol, boxShadow: `0 0 5px ${dotCol}`, flexShrink: 0 }} />
+                    )}
                     <span style={{ fontSize: 22, marginBottom: 4 }}>{p.icon}</span>
                     <span style={{ fontSize: 13, fontWeight: 700, color: active ? "#7ab4ff" : "rgba(255,255,255,0.9)" }}>{p.label}</span>
                     <span style={{ fontSize: 10.5, color: "rgba(255,255,255,0.42)", marginTop: 2, lineHeight: 1.4 }}>{p.description}</span>
