@@ -243,23 +243,27 @@ export function buildFrontendAffectedHistoryQuery(metric: HeatMetricConfig, rowF
   ].join("\n");
 }
 
+function optionalInterval(interval: string): string {
+  return interval === "auto" ? "" : `, interval:${interval}`;
+}
+
 export function serviceHealthQuery(from: string, to: string, interval = "auto"): string {
   return `timeseries
   err=sum(dt.service.request.failure_count),
   total=sum(dt.service.request.count),
   rt=avg(dt.service.request.response_time),
-  interval:${interval}, from:${from}, to:${to}
+  from:${from}, to:${to}${optionalInterval(interval)}
 | fieldsAdd
   totalErrors=arraySum(err),
   totalRequests=arraySum(total),
-  avgRtMs=arrayAvg(rt)/1000000,
-  errorRatePct=if(totalRequests>0, toDouble(totalErrors)/toDouble(totalRequests)*100, else:0.0)`;
+  avgRtMs=arrayAvg(rt)/1000000
+| fieldsAdd errorRatePct=if(totalRequests>0, toDouble(totalErrors)/toDouble(totalRequests)*100, else:0.0)`;
 }
 
 export function logErrorsQuery(from: string, to: string): string {
   return `fetch logs, from:${from}, to:${to}
 | filter status == "ERROR" or status == "FATAL"
-| makeTimeseries logTimeline = count(), interval:auto
+| makeTimeseries logTimeline = count()
 | fieldsAdd totalLogErrors = arraySum(logTimeline)`;
 }
 
@@ -267,7 +271,7 @@ export function hostHealthQuery(from: string, to: string): string {
   return `timeseries
   cpu=avg(dt.host.cpu.usage),
   mem=avg(dt.host.memory.usage),
-  interval:auto, from:${from}, to:${to}, by:{dt.entity.host}
+  from:${from}, to:${to}, by:{dt.entity.host}
 | fieldsAdd avgCpu=arrayAvg(cpu), avgMem=arrayAvg(mem)
 | summarize
   avgCpuPct=avg(avgCpu),
@@ -309,7 +313,7 @@ export function databaseQuery(from: string, to: string, interval = "auto"): stri
   rt=avg(dt.service.request.response_time),
   err=sum(dt.service.request.failure_count),
   total=sum(dt.service.request.count),
-  interval:${interval}, from:${from}, to:${to}
+  from:${from}, to:${to}${optionalInterval(interval)}
 | fieldsAdd
   avgRtMs=arrayAvg(rt)/1000000,
   totalErrors=arraySum(err),
@@ -326,7 +330,7 @@ export function networkQuery(from: string, to: string): string {
 export function networkErrorsQuery(from: string, to: string): string {
   return `timeseries
   retx=sum(dt.process.network.packets.re_tx),
-  interval:auto, from:${from}, to:${to}
+  from:${from}, to:${to}
 | summarize totalNetErrors=sum(arraySum(retx))`;
 }
 
@@ -360,7 +364,7 @@ export function deploymentTimelineQuery(from: string, to: string, interval = "au
   return `fetch events, from:${from}, to:${to}
 | filter event.type == "DEPLOYMENT_EVENT" or event.type == "APPLICATION_DEPLOYMENT" or event.type == "CUSTOM_DEPLOYMENT"
 | fieldsAdd _c = 1.0
-| makeTimeseries { value = sum(_c) }, interval:${interval}`;
+| makeTimeseries { value = sum(_c) }${optionalInterval(interval)}`;
 }
 
 export function davisProblemsQuery(from: string, to: string): string {
@@ -402,7 +406,7 @@ export function platformTimelineQuery(from: string, to: string, interval = "auto
   return `timeseries
   cpu=avg(dt.host.cpu.usage),
   mem=avg(dt.host.memory.usage),
-  interval:${interval}, from:${from}, to:${to}`;
+  from:${from}, to:${to}${optionalInterval(interval)}`;
 }
 
 export function workflowQuery(from: string, to: string): string {

@@ -6,6 +6,24 @@ const { buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendHis
 const { summarizeDrillHistory } = require("./drillHistory.ts");
 const { buildDqlDrilldownQuery, parseDqlDrilldownRecords, isMobileSessionDrilldown, getMobileErrorDrilldownFrontend, buildMobileErrorDetailQuery, mobileSessionHistoryWindow, buildMobileSessionDetailQuery, parseMobileSessionHistory, buildDqlDetailQuery, parseDqlHistory, resolveDqlTimeframeEnd, dqlHistoryChunks, aggregateDqlDimensions } = require("./queries.ts");
 
+test("health and timeline queries omit automatic intervals while preserving explicit intervals", () => {
+  const { serviceHealthQuery, databaseQuery, deploymentTimelineQuery, platformTimelineQuery, logErrorsQuery, hostHealthQuery, networkErrorsQuery } = require("./queries.ts");
+  for (const build of [serviceHealthQuery, databaseQuery, deploymentTimelineQuery, platformTimelineQuery]) {
+    assert.doesNotMatch(build("now()-2h", "now()"), /interval:/);
+    assert.doesNotMatch(build("now()-2h", "now()", "auto"), /interval:/);
+    assert.match(build("now()-2h", "now()", "5m"), /interval:5m\b/);
+  }
+  for (const build of [logErrorsQuery, hostHealthQuery, networkErrorsQuery]) {
+    assert.doesNotMatch(build("now()-2h", "now()"), /interval:auto/);
+  }
+});
+
+test("service error rate is calculated after request and error totals", () => {
+  const { serviceHealthQuery } = require("./queries.ts");
+  const query = serviceHealthQuery("now()-2h", "now()", "5m");
+  assert.match(query, /totalErrors=arraySum\(err\),\s*totalRequests=arraySum\(total\),\s*avgRtMs=arrayAvg\(rt\)\/1000000\s*\| fieldsAdd errorRatePct=if\(totalRequests>0, toDouble\(totalErrors\)\/toDouble\(totalRequests\)\*100, else:0\.0\)/);
+});
+
 test("service breakdown accepts the saved entityName dimension and returns the raw entity ID", () => {
   const query = buildEntityBreakdownQuery("dt.service.request.response_time", "dt.entity.service", "now()-2h", "now()", 0.000001, "entityName(dt.entity.service)");
   assert.match(query, /by:\{dt\.entity\.service\}/);
