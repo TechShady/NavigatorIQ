@@ -17,6 +17,33 @@ loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true },
 }).outputText, filename);
 
+test("all-bucket findings publish scoped history for investigation priorities", async () => {
+  const dom = new JSDOM("<div id='root'></div>");
+  global.window = dom.window;
+  global.document = dom.window.document;
+  global.navigator = dom.window.navigator;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = require("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  const published = [];
+  try {
+    await React.act(async () => root.render(React.createElement(loaded.exports.AllBucketPatternsReport, {
+      series: [{ label: "Latency", values: [0, 0, 10, 0, 10, 0], scope: "Persona-wide" }],
+      errors: [], startMs: 0, endMs: 360000, selectedFromMs: 0, selectedToMs: 360000,
+      bucketMs: 60000, riskZ: 0.75, lookback: 1, onInvestigationHistory: history => published.push(history),
+    })));
+    assert.equal(published.length, 1);
+    assert.deepEqual(published[0][0], { label: "Latency", episodes: 2, elevated: 2, valid: 6, total: 6, scope: "Persona-wide" });
+  } finally {
+    await React.act(async () => root.unmount());
+    dom.window.close();
+    delete global.window;
+    delete global.document;
+    delete global.navigator;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  }
+});
+
 test("all-bucket report shows overlapping selected buckets, coverage and failed series", () => {
   const html = renderToStaticMarkup(React.createElement(loaded.exports.AllBucketPatternsReport, {
     series: [{ label: "Latency", values: [0, 10, 0, null], scope: "Persona-wide" }],

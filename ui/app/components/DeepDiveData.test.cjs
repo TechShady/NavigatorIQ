@@ -25,6 +25,49 @@ const bucketMs = 3600000;
 const startMs = endMs - 30 * 86400000;
 const target = { label: "Checkout", entityField: "dt.entity.service", entityId: "SERVICE-ABCDEF0123456789" };
 
+test("saved watchpoint history queries only the requested post-save range and scope", async () => {
+  const calls = [];
+  const { fetchDeepDiveSeriesRange } = dataWithQuery(async (query, complete) => {
+    calls.push(query);
+    assert.equal(complete, true);
+    const from = JSON.parse(query.match(/from:("[^"]+")/)[1]);
+    const to = JSON.parse(query.match(/to:("[^"]+")/)[1]);
+    return [{ timeframe: { start: from, end: to }, value: Array((Date.parse(to) - Date.parse(from)) / bucketMs).fill(2) }];
+  });
+  const metric = { label: "Latency", metricKey: "dt.service.request.response_time", aggregation: "avg" };
+  const start = endMs - 3 * bucketMs;
+  const result = await fetchDeepDiveSeriesRange([metric], target, start, endMs, bucketMs);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.startMs, start);
+  assert.equal(result.series[0].values.length, 3);
+  assert.equal(result.series[0].scope, "Entity: Checkout");
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes(new Date(start).toISOString()));
+  assert.match(calls[0], /filter toString\(dt\.entity\.service\) == "SERVICE-ABCDEF0123456789"/);
+});
+
+test("saved watchpoint history limits concurrent chunk queries", async () => {
+  let active = 0, maximum = 0, calls = 0;
+  const { fetchDeepDiveSeriesRange } = dataWithQuery(async query => {
+    active++;
+    maximum = Math.max(maximum, active);
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 2));
+    active--;
+    const from = JSON.parse(query.match(/from:("[^"]+")/)[1]);
+    const to = JSON.parse(query.match(/to:("[^"]+")/)[1]);
+    return [{ timeframe: { start: from, end: to }, value: Array((Date.parse(to) - Date.parse(from)) / bucketMs).fill(2) }];
+  });
+  const metrics = [
+    { label: "Latency", metricKey: "dt.service.request.response_time", aggregation: "avg" },
+    { label: "Requests", metricKey: "dt.service.request.count", aggregation: "sum" },
+  ];
+  const result = await fetchDeepDiveSeriesRange(metrics, target, endMs - 3000 * bucketMs, endMs, bucketMs, true);
+  assert.deepEqual(result.errors, []);
+  assert.equal(calls, 6);
+  assert.ok(maximum <= 2);
+});
+
 test("context scopes topology to the selected bucket and preserves successful impact if another capability fails", async () => {
   const calls = [];
   const { fetchDeepDiveContext } = dataWithQuery(async (query, complete) => {

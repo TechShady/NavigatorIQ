@@ -15,6 +15,7 @@ test("assessment rows open the matching heat bucket and disable unavailable inte
   global.navigator = dom.window.navigator;
   global.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot } = require("react-dom/client");
+  let deepDiveProps;
   const dependencies = {
     "./PopupWindow": {
       PopupWindow: ({ children }) => React.createElement("div", null, children),
@@ -28,7 +29,9 @@ test("assessment rows open the matching heat bucket and disable unavailable inte
     "../queries": require("../queries.ts"),
     "../deepDiveAnalysis": { selectDeepDiveCandidates: () => [] },
     "../problemAssessment": require("../problemAssessment.ts"),
-    "./DeepDivePanel": {},
+    "../investigateNext": require("../investigateNext.ts"),
+    "./WatchpointContext": { useWatchpoints: () => null },
+    "./DeepDivePanel": { DeepDivePanel: props => { deepDiveProps = props; return React.createElement("div", null, "Selected Deep Dive"); } },
   };
   const filename = path.join(__dirname, "AssessmentPanel.tsx");
   const loaded = new Module(filename, module);
@@ -71,6 +74,20 @@ test("assessment rows open the matching heat bucket and disable unavailable inte
     await act(async () => root.render(React.createElement(loaded.exports.AssessmentPanel, { ...props, davisProblemCounts: [0, 0, 2] })));
     assert.equal(button("Bucket 3 · 2 problems opened").disabled, true);
     assert.match(button("Bucket 3 · 2 problems opened").textContent, /Comparison unavailable.*Bucket unavailable/);
+
+    const latency = { label: "Latency", metricKey: "dt.service.request.response_time", aggregation: "avg" };
+    const rankedAssessment = {
+      ...assessment,
+      redItems: [{ severity: "red", title: "Latency critical", metricLabel: "Latency", detail: "Latency is high", recommendation: "Review requests" }],
+      bucketDetails: scores.map((zScore, bucketIndex) => ({ bucketIndex, zScore, level: "normal", metrics: [{ label: "Latency", value: zScore, displayValue: String(zScore), zScore }] })),
+    };
+    await act(async () => root.render(React.createElement(loaded.exports.AssessmentPanel, { ...props, assessment: rankedAssessment, heatMetrics: [latency] })));
+    assert.match(document.body.textContent, /Investigate next.*Latency critical.*2\/4 displayed buckets.*Review requests/s);
+    await act(async () => button("Open bucket 3").click());
+    assert.match(document.body.textContent, /Bucket 3 · Why is this hot/);
+    await act(async () => button("Open Deep Dive").click());
+    assert.equal(deepDiveProps.candidates[0].metric, latency);
+    assert.equal(deepDiveProps.candidates[0].bucketIndex, 2);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

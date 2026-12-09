@@ -54,13 +54,23 @@ interface WindowBlock extends WindowResult {
   complete: boolean;
 }
 
-function fixedScores(series: DeepDiveSeries, trainingEnd: number): (number | null)[] {
+export interface WatchpointBaseline {
+  mean: number;
+  std: number;
+  inverted: boolean;
+}
+
+function fitBaseline(series: DeepDiveSeries, trainingEnd: number): WatchpointBaseline | null {
   const training = series.values.slice(0, trainingEnd).filter((value): value is number => value !== null && Number.isFinite(value));
-  if (training.length < trainingEnd * 0.75 || training.length < 2) return series.values.map(() => null);
+  if (training.length < trainingEnd * 0.75 || training.length < 2) return null;
   const mean = training.reduce((sum, value) => sum + value, 0) / training.length;
   const std = Math.sqrt(training.reduce((sum, value) => sum + (value - mean) ** 2, 0) / training.length);
-  return series.values.map(value => value === null || !Number.isFinite(value) || std === 0
-    ? null : (series.inverted ? mean - value : value - mean) / std);
+  return std > 0 ? { mean, std, inverted: Boolean(series.inverted) } : null;
+}
+
+function fixedScores(values: (number | null)[], baseline: WatchpointBaseline | null): (number | null)[] {
+  return values.map(value => value === null || !Number.isFinite(value) || !baseline
+    ? null : (baseline.inverted ? baseline.mean - value : value - baseline.mean) / baseline.std);
 }
 
 function evaluateWindows(primary: (number | null)[], indicator: (number | null)[], start: number, end: number, lookback: number, threshold: number, bucketsPerDay?: number): WindowResult & { blocks: WindowBlock[] } {
@@ -118,7 +128,10 @@ function watchpointIntervals(blocks: WindowBlock[]) {
 
 export interface Watchpoint {
   label: string;
+  indicatorIndex: number;
   trainingEnd: number;
+  primaryBaseline: WatchpointBaseline;
+  indicatorBaseline: WatchpointBaseline;
   total: number;
   alarms: number;
   spikes: number;
@@ -137,7 +150,8 @@ export function validateWatchpoint(series: DeepDiveSeries[], primaryIndex: numbe
   const length = primarySeries.values.length;
   if (series.some(item => item.values.length !== length)) throw new Error("Prediction series must have aligned buckets.");
   const split = Math.floor(length * 2 / 3);
-  const scored = series.map(item => fixedScores(item, split));
+  const baselines = series.map(item => fitBaseline(item, split));
+  const scored = series.map((item, index) => fixedScores(item.values, baselines[index]));
   const primary = scored[primaryIndex];
   const ranked = series.flatMap((item, index) => {
     if (index === primaryIndex) return [];
@@ -148,15 +162,35 @@ export function validateWatchpoint(series: DeepDiveSeries[], primaryIndex: numbe
   }).sort((a, b) => b.lift - a.lift);
   if (!ranked.length) return null;
   const selected = ranked[0].index;
+  const primaryBaseline = baselines[primaryIndex];
+  const indicatorBaseline = baselines[selected];
+  if (!primaryBaseline || !indicatorBaseline) return null;
   const result = evaluateWindows(primary, scored[selected], split, length, lookback, threshold, bucketsPerDay);
   if (result.total < 60 || result.alarms < 10 || result.spikes < 10 || result.hits < 5) return null;
   const precision = result.hits / result.alarms;
   const lift = precision / (result.spikes / result.total);
   if (lift <= 1) return null;
   return {
-    label: series[selected].label, trainingEnd: split, ...result,
+    label: series[selected].label, indicatorIndex: selected, trainingEnd: split, primaryBaseline, indicatorBaseline, ...result,
     precision, recall: result.hits / result.spikes, lift,
     falseAlertRate: (result.alarms - result.hits) / result.alarms,
     interval: bucketsPerDay && Number.isInteger(bucketsPerDay) && bucketsPerDay > 0 ? watchpointIntervals(result.blocks) : null,
   };
+}
+
+export function evaluateSavedWatchpoint(
+  primary: (number | null)[], indicator: (number | null)[],
+  primaryBaseline: WatchpointBaseline, indicatorBaseline: WatchpointBaseline,
+  threshold: number, lookback: number,
+): WindowResult {
+  if (primary.length !== indicator.length || !Number.isInteger(lookback) || lookback < 1
+    || !Number.isFinite(threshold) || threshold <= 0
+    || ![primaryBaseline, indicatorBaseline].every(baseline =>
+      Number.isFinite(baseline.mean) && Number.isFinite(baseline.std) && baseline.std > 0))
+    throw new Error("Invalid saved watchpoint data or baseline.");
+  const { total, alarms, spikes, hits } = evaluateWindows(
+    fixedScores(primary, primaryBaseline), fixedScores(indicator, indicatorBaseline),
+    0, primary.length, lookback, threshold,
+  );
+  return { total, alarms, spikes, hits };
 }

@@ -56,19 +56,30 @@ export async function fetchDeepDiveSeries(
   metrics: HeatMetricConfig[], target: DeepDiveTarget | undefined, endMs: number, bucketMs: number, analysisDays: number = 30,
 ): Promise<{ series: DeepDiveSeries[]; errors: string[]; startMs: number }> {
   const startMs = endMs - analysisDays * 86400000;
+  return fetchDeepDiveSeriesRange(metrics, target, startMs, endMs, bucketMs);
+}
+
+export async function fetchDeepDiveSeriesRange(
+  metrics: HeatMetricConfig[], target: DeepDiveTarget | undefined, startMs: number, endMs: number, bucketMs: number, serialChunks = false,
+): Promise<{ series: DeepDiveSeries[]; errors: string[]; startMs: number }> {
   const chunks = dqlHistoryChunks(startMs, endMs, bucketMs);
   const results = await Promise.all(metrics.map(async metric => {
     try {
       const values: (number | null)[] = [];
       let scope = "";
-      // Parallelize chunk queries within each metric
-      const chunkResults = await Promise.all(chunks.map(async chunk => {
+      const fetchChunk = async (chunk: (typeof chunks)[number]) => {
         const from = JSON.stringify(new Date(chunk.startMs).toISOString());
         const to = JSON.stringify(new Date(chunk.endMs).toISOString());
         const built = historyQuery(metric, target, from, to, `${bucketMs / 60000}m`);
         const records = await executeDetailQuery(built.query, true);
         return { records, scope: built.scope, chunk };
-      }));
+      };
+      const chunkResults: Awaited<ReturnType<typeof fetchChunk>>[] = [];
+      if (serialChunks) {
+        for (const chunk of chunks) chunkResults.push(await fetchChunk(chunk));
+      } else {
+        chunkResults.push(...await Promise.all(chunks.map(fetchChunk)));
+      }
 
       // Merge results in order and preserve scope
       for (const { records, scope: chunkScope, chunk } of chunkResults) {

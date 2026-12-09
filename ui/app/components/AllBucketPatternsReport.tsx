@@ -1,7 +1,9 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo } from "react";
 import { analyzeAllBucketPatterns } from "../deepDiveAnalysis";
 import type { DeepDiveSeries } from "../deepDiveAnalysis";
 import { validateWatchpoint } from "../deepDiveEvidence";
+import type { Watchpoint } from "../deepDiveEvidence";
+import type { InvestigationHistory } from "../investigateNext";
 
 interface Props {
   series: DeepDiveSeries[];
@@ -13,12 +15,14 @@ interface Props {
   bucketMs: number;
   riskZ: number;
   lookback: number;
+  renderSaveWatchpoint?: (seriesIndex: number, watchpoint: Watchpoint) => React.ReactNode;
+  onInvestigationHistory?: (history: InvestigationHistory[]) => void;
 }
 
 const card: React.CSSProperties = { padding: "12px 14px", background: "rgba(255,255,255,0.04)", borderRadius: 8, lineHeight: 1.5 };
 const pct = (count: number, total: number) => total ? `${(count * 100 / total).toFixed(1)}%` : "unavailable";
 
-export function AllBucketPatternsReport({ series, errors, startMs, endMs, selectedFromMs, selectedToMs, bucketMs, riskZ, lookback }: Props) {
+export function AllBucketPatternsReport({ series, errors, startMs, endMs, selectedFromMs, selectedToMs, bucketMs, riskZ, lookback, renderSaveWatchpoint, onInvestigationHistory }: Props) {
   const analysis = useMemo(() => {
     const length = series[0]?.values.length ?? 0;
     const start = Math.max(0, Math.min(length, Math.floor((selectedFromMs - startMs) / bucketMs)));
@@ -28,6 +32,12 @@ export function AllBucketPatternsReport({ series, errors, startMs, endMs, select
     const watchpoints = patterns.metrics.map(metric => validateWatchpoint(series, metric.seriesIndex, riskZ, lookback, bucketsPerDay));
     return { ...patterns, watchpoints };
   }, [series, startMs, selectedFromMs, selectedToMs, bucketMs, riskZ, lookback]);
+  useEffect(() => {
+    onInvestigationHistory?.(analysis.metrics.map(metric => ({
+      label: metric.label, episodes: metric.episodes, elevated: metric.elevated,
+      valid: metric.valid, total: analysis.totalBuckets, scope: metric.scope,
+    })));
+  }, [analysis, onInvestigationHistory]);
 
   return <>
     <div style={card}>
@@ -76,6 +86,7 @@ export function AllBucketPatternsReport({ series, errors, startMs, endMs, select
           <div style={{ marginTop: 6 }}><strong>Later-period validation</strong></div>
           {watchpoint ? <div>{watchpoint.label} was chosen using the first two-thirds of history. In the later third, {watchpoint.hits}/{watchpoint.alarms} alerts preceded a spike ({pct(watchpoint.hits, watchpoint.alarms)} precision); {watchpoint.hits}/{watchpoint.spikes} spike windows had an alert ({pct(watchpoint.hits, watchpoint.spikes)} recall). Lift: {watchpoint.lift.toFixed(2)}×; {watchpoint.total} valid non-overlapping windows. {watchpoint.interval ? `The 95% daily-block interval for the spike rate following an alert is ${(watchpoint.interval.precisionLow * 100).toFixed(1)}–${(watchpoint.interval.precisionHigh * 100).toFixed(1)}% across ${watchpoint.interval.days} sufficiently covered days.` : "A daily-block confidence interval could not be estimated."}</div>
             : <div>Insufficient evidence for a validated leading signal, or no candidate retained lift above 1 in the later period.</div>}
+          {watchpoint && renderSaveWatchpoint?.(metric.seriesIndex, watchpoint)}
         </details>;
       })}
     </div>

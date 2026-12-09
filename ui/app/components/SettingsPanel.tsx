@@ -6,6 +6,7 @@ import { resolveFtrLink } from "../ftrLinks";
 import { parsePersonaExport } from "../personaTransfer";
 import { DEFAULT_HEALTH_SCORE_THRESHOLDS } from "../intelligence";
 import type { PersonaExport } from "../personaTransfer";
+import { ManageWatchpoints } from "./WatchpointViews";
 
 interface SettingsPanelProps {
   settings: SavedSettings;
@@ -13,7 +14,7 @@ interface SettingsPanelProps {
   onClose: () => void;
 }
 
-type SettingsTab = "hotness" | "personas" | "general";
+type SettingsTab = "hotness" | "personas" | "general" | "watchpoints";
 
 const INPUT_STYLE: React.CSSProperties = {
   background: "rgba(255,255,255,0.06)",
@@ -616,6 +617,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
             <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(69,137,255,0.6)", whiteSpace: "nowrap" }}>Personal</span>
             <button style={tabStyle("hotness")} onClick={() => setActiveTab("hotness")}>📊 Metrics</button>
             <button style={tabStyle("general")} onClick={() => setActiveTab("general")}>⚙️ General</button>
+            <button style={tabStyle("watchpoints")} onClick={() => setActiveTab("watchpoints")}>Watchpoints</button>
           </div>
           <div style={{ width: 1, height: 20, background: "rgba(255,255,255,0.1)", flexShrink: 0 }} />
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -626,7 +628,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
 
         {/* Content */}
         <div style={{ flex: 1, overflow: "hidden", display: "flex" }}>
-          {activeTab !== "general" && activeTab !== "personas" && (
+          {activeTab === "hotness" && (
             <div style={{ width: 160, borderRight: "1px solid rgba(255,255,255,0.06)", padding: "12px 8px", display: "flex", flexDirection: "column", gap: 2, flexShrink: 0, overflowY: "auto" }}>
               <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", padding: "4px 10px", marginBottom: 4 }}>Persona</div>
               {allPersonas.map((p) => (
@@ -639,6 +641,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
           )}
 
           <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px" }}>
+            {activeTab === "watchpoints" && <ManageWatchpoints />}
             {activeTab === "hotness" && (
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>

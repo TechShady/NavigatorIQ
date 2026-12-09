@@ -33,6 +33,9 @@ test("Deep Dive renders and switches only the available spike tabs", async () =>
     "../deepDiveContext": {},
     "./AllBucketPatternsReport": { AllBucketPatternsReport: () => React.createElement("div", null, "All-bucket report ready") },
     "./DimensionScanPanel": { DimensionScanPanel: () => React.createElement("div", null, "Dimension scan ready") },
+    "./SaveWatchpointButton": { SaveWatchpointButton: () => null },
+    "./WatchpointContext": { useWatchpoints: () => null },
+    "../investigateNext": require("../investigateNext.ts"),
   };
   loaded.require = (id) => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id);
   loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {

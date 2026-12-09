@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { HeatMetricConfig } from "../types";
 import { analyzeDeepDive } from "../deepDiveAnalysis";
@@ -12,6 +12,10 @@ import { recurrenceInterval, validateWatchpoint } from "../deepDiveEvidence";
 import { countExposure, overlappingProblems } from "../deepDiveContext";
 import { AllBucketPatternsReport } from "./AllBucketPatternsReport";
 import { DimensionScanPanel } from "./DimensionScanPanel";
+import { SaveWatchpointButton } from "./SaveWatchpointButton";
+import { useWatchpoints } from "./WatchpointContext";
+import { investigationKey } from "../investigateNext";
+import type { InvestigationHistory } from "../investigateNext";
 
 export interface DeepDiveCandidate {
   metric: HeatMetricConfig;
@@ -73,6 +77,12 @@ function Indicators({ indicators, bucketMs }: { indicators: LeadingIndicator[]; 
 }
 
 export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, showAllBucketPatterns = false, onClose }: Props) {
+  const watchpointContext = useWatchpoints();
+  const recordInvestigation = watchpointContext?.recordInvestigation;
+  const currentPersona = watchpointContext?.persona;
+  const reportInvestigation = useCallback((history: InvestigationHistory[]) => {
+    if (recordInvestigation && currentPersona) recordInvestigation(investigationKey(currentPersona, from, to, bucketMs, riskZ, lookback, metrics), history);
+  }, [recordInvestigation, currentPersona, from, to, bucketMs, riskZ, lookback, metrics]);
   const [selected, setSelected] = useState(0);
   const [mode, setMode] = useState<"spike" | "patterns">(showAllBucketPatterns && candidates.length === 0 ? "patterns" : "spike");
   const [patternsRequested, setPatternsRequested] = useState(showAllBucketPatterns && candidates.length === 0);
@@ -241,7 +251,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
           </div>}
           {mode === "patterns" && patternsError && <div role="alert" style={{ color: "#F87171", ...card }}>All-Bucket Patterns failed: {patternsError}</div>}
           {mode === "patterns" && currentPatterns && !patternsLoading && <>
-            <AllBucketPatternsReport series={currentPatterns.series} errors={currentPatterns.errors} startMs={currentPatterns.startMs} endMs={currentPatterns.endMs} selectedFromMs={currentPatterns.selectedFromMs} selectedToMs={currentPatterns.selectedToMs} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} />
+            <AllBucketPatternsReport series={currentPatterns.series} errors={currentPatterns.errors} startMs={currentPatterns.startMs} endMs={currentPatterns.endMs} selectedFromMs={currentPatterns.selectedFromMs} selectedToMs={currentPatterns.selectedToMs} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} onInvestigationHistory={reportInvestigation} renderSaveWatchpoint={(primaryIndex, watchpoint) => <SaveWatchpointButton metrics={metrics} series={currentPatterns.series} primaryIndex={primaryIndex} watchpoint={watchpoint} threshold={riskZ} lookback={lookback} bucketMs={bucketMs} validationEndMs={currentPatterns.endMs} />} />
             <DimensionScanPanel metrics={metrics} endMs={currentPatterns.endMs} bucketMs={bucketMs} analysisDays={analysisDays ?? 30} riskZ={riskZ} lookback={lookback} />
           </>}
           {mode === "spike" && error && <div role="alert" style={{ color: "#F87171", ...card }}>Deep Dive failed: {error}</div>}
@@ -310,6 +320,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
                 <div>Evaluation used {watchpoint.total} valid, non-overlapping windows, each beginning with a non-elevated primary bucket and ending {lookback} buckets later. Both metrics are scored using a fixed baseline fitted to the earlier training period. Counts describe windows, not distinct episodes. Signal scope: {result.series.find(item => item.label === watchpoint.label)?.scope}.</div>
                 <div>{watchpoint.interval ? <>In {watchpoint.interval.days} sufficiently covered holdout days, the 95% daily-block bootstrap interval for the spike rate following an alert is {(watchpoint.interval.precisionLow * 100).toFixed(1)}–{(watchpoint.interval.precisionHigh * 100).toFixed(1)}%; the difference versus windows without an alert is {(watchpoint.interval.differenceLow * 100).toFixed(1)} to {(watchpoint.interval.differenceHigh * 100).toFixed(1)} percentage points. The interval excludes days with insufficient coverage and assumes representative, approximately independent days.</> : <>Insufficient covered holdout days or variation to estimate a confidence interval for the relationship.</>}</div>
                 <div>The primary metric and entity may have been selected using the later period, so the test is not independent of target selection. Consider evaluating {watchpoint.label} at ≥ {riskZ}σ with a {lookback}-bucket horizon on new data. This is not an alert, a causal finding, or a prediction guarantee.</div>
+                <SaveWatchpointButton metrics={metrics} series={result.series} primaryIndex={result.series.findIndex(item => item.label === candidate.metric.label)} watchpoint={watchpoint} target={result.target} threshold={riskZ} lookback={lookback} bucketMs={bucketMs} validationEndMs={result.endMs} />
               </> : <div>Insufficient evidence for a held-out watchpoint, or no candidate retained a lift above 1 in the later test period. No alert recommendation is available.</div>}
             </div>
             <div style={card}><strong>Coverage and scope</strong><div>Signals may combine entity-specific, configured-row and persona-wide series; persona-wide signals are not evidence that the selected entity caused them. Topology describes only the selected bucket where available, not historical causation.</div><div>{result.series.map(item => `${item.label}: ${item.scope}, ${item.values.filter(value => value !== null).length}/${item.values.length} buckets${item.values[result.currentIndex] == null ? ", selected bucket unavailable" : ""}`).join(" · ")}</div>{result.errors.length > 0 && <div role="alert" style={{ color: "#FBBF24", marginTop: 6 }}>Unavailable series: {result.errors.join(" · ")}</div>}<div>Measured affected-user and business impact is not inferred from aggregate counts.</div></div>

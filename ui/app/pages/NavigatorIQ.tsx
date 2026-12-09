@@ -37,6 +37,8 @@ import { PersonaHealthProbe } from "../components/PersonaHealthProbe";
 import { PersonaHealthIndicator } from "../components/PersonaHealthIndicator";
 import type { PersonaHealthStatus } from "../components/PersonaHealthProbe";
 import { SettingsPanel } from "../components/SettingsPanel";
+import { WatchpointProvider } from "../components/WatchpointContext";
+import { WatchpointsOverview } from "../components/WatchpointViews";
 import { AssessmentPanel } from "../components/AssessmentPanel";
 import { ForecastModal } from "../components/ForecastModal";
 import { HelpModal } from "../components/HelpModal";
@@ -558,6 +560,7 @@ export function NavigatorIQ() {
 
   return (
     <DTIntelligenceContext.Provider value={{ open: dtOpen, close: () => setDtOpen(false), activeTab: 0 }}>
+    <WatchpointProvider persona={persona} refreshSeed={refreshSeed}>
     <div className="iq-page">
       {!isLoading && probePersonas.filter((p) => p.id !== persona).map((p) => (
         <PersonaHealthProbe key={`${p.id}:${probeGeneration}`} {...p} generation={probeGeneration} current={curResults} previous={prevResults} timeframe={tf} from={effectiveFrom} to={effectiveTo} interval={effectiveInterval} seed={refreshSeed} healthScoreThresholds={settings.global?.healthScoreThresholds} report={reportProbe} />
@@ -655,6 +658,7 @@ export function NavigatorIQ() {
       <div className="iq-content">
         <div className="iq-main">
           {dtIntelligenceEnabled && <DTIWrapper buildPrompt={buildDTPrompt} />}
+          <WatchpointsOverview />
           {dqlErrors.length > 0 && (
             <div role="alert" style={{ padding: "12px 14px", marginBottom: 16, background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.35)", borderRadius: 8, color: "#F87171", fontSize: 12 }}>
               <strong>Metric query failed. The assessment may be incomplete.</strong>
@@ -697,6 +701,7 @@ export function NavigatorIQ() {
         />
       )}
     </div>
+    </WatchpointProvider>
     </DTIntelligenceContext.Provider>
   );
 }

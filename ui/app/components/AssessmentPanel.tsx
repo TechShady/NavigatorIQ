@@ -12,6 +12,9 @@ import { buildDqlDrilldownQuery } from "../queries";
 import { selectDeepDiveCandidates } from "../deepDiveAnalysis";
 import { analyzeProblemBuckets } from "../problemAssessment";
 import { DeepDivePanel } from "./DeepDivePanel";
+import type { DeepDiveCandidate } from "./DeepDivePanel";
+import { historySupportsRanking, investigationKey, rankInvestigations } from "../investigateNext";
+import { useWatchpoints } from "./WatchpointContext";
 
 interface HealthReading { score: number; ts: number; }
 
@@ -1273,10 +1276,12 @@ function SectionHeader({ title, description, expanded, controls, onToggle, summa
 }
 
 export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays }: AssessmentPanelProps) {
+  const watchpointContext = useWatchpoints();
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [assistOpen, setAssistOpen] = useState(false);
   const [deepDiveOpen, setDeepDiveOpen] = useState(false);
+  const [priorityCandidate, setPriorityCandidate] = useState<DeepDiveCandidate | null>(null);
   const [forecastOpen, setForecastOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [flashBucket, setFlashBucket] = useState<number | null>(null);
@@ -1287,6 +1292,9 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const activityId = `${sectionId}-activity`;
   const timeframeId = `${sectionId}-timeframe`;
   const deepDiveCandidates = useMemo(() => selectDeepDiveCandidates(assessment.bucketDetails, heatMetrics ?? [], deepDiveRiskZ), [assessment.bucketDetails, heatMetrics, deepDiveRiskZ]);
+  const historyKey = investigationKey(watchpointContext?.persona ?? "", from, to, bucketMs, deepDiveRiskZ, deepDiveLookback, heatMetrics ?? []);
+  const historicalEvidence = watchpointContext?.investigation?.key === historyKey ? watchpointContext.investigation.history : undefined;
+  const priorities = useMemo(() => rankInvestigations(assessment, deepDiveRiskZ, historicalEvidence).slice(0, 5), [assessment, deepDiveRiskZ, historicalEvidence]);
   const computedDeepDiveAnalysisDays = useMemo(() => calculateDeepDiveAnalysisDays(from ?? "now()-2h", to ?? "now()"), [from, to]);
 
   const diagDrag = useDrag({ x: 30, y: 120 });
@@ -1350,6 +1358,27 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   return (
     <div>
       {isPartial && <div role="status" style={{ fontSize: 12, marginBottom: 10, color: "#C9D8F0" }}>Showing available metrics. Assessment and heat scores may change as remaining queries finish.</div>}
+      <section style={{ padding: 16, marginBottom: 16, background: "rgba(69,137,255,0.07)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 8, color: "#e8eeff" }}>
+        <strong>Investigate next</strong>
+        <div style={{ fontSize: 12, marginTop: 4 }}>Ranked by assessment severity, then supported All-Bucket Patterns episode counts, displayed buckets at or above {deepDiveRiskZ}σ, and peak score. History needs at least 20 valid buckets and 75% coverage to influence rank. Impact is not inferred. No additional scans are run.</div>
+        {!priorities.length ? <div style={{ marginTop: 8 }}>No critical or warning findings are available for this timeframe.</div> : priorities.map(({ item, bucketIndex, peakZ, elevatedBuckets, displayedBuckets, history }, index) => {
+          const matches = heatMetrics?.filter(value => value.label === item.metricLabel) ?? [];
+          const metric = matches.length === 1 ? matches[0] : undefined;
+          return <div key={`${item.title}:${index}`} style={{ marginTop: 10, padding: 12, background: "rgba(255,255,255,0.04)", borderRadius: 6 }}>
+            <strong>{index + 1}. {item.title}</strong> · {item.severity === "red" ? "Critical" : "Warning"}
+            {displayedBuckets > 0 && <div>{elevatedBuckets}/{displayedBuckets} displayed buckets at or above {deepDiveRiskZ}σ · peak {peakZ?.toFixed(2)}σ. Displayed buckets are not a data-coverage measure.</div>}
+            {history ? <div>All-Bucket Patterns: {history.episodes} episodes, {history.elevated}/{history.valid} valid buckets elevated, {history.valid}/{history.total} covered · {history.scope}.{!historySupportsRanking(history) && " Insufficient historical coverage for ranking."}</div>
+              : <div>Historical recurrence is unavailable for this finding; run or review All-Bucket Patterns for details.</div>}
+            <div>{item.detail}</div>
+            {item.recommendation && <div><strong>Suggested next step:</strong> {item.recommendation}</div>}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+              {bucketIndex !== undefined && <AppButton label={`Open bucket ${bucketIndex + 1}`} onClick={() => handleSelectBucket(bucketIndex)} color="#4589FF" />}
+              {bucketIndex !== undefined && metric && <AppButton label="Open Deep Dive" onClick={() => { setPriorityCandidate({ metric, bucketIndex, score: peakZ ?? 0 }); setDeepDiveOpen(true); }} color="#4589FF" />}
+              {item.builtinAppPath && <AppButton label={item.builtinAppLabel ?? "Open App"} onClick={() => window.open(`${getEnvironmentUrl()}/ui/apps/${item.builtinAppPath}`, "_blank", "noopener,noreferrer")} color="#4589FF" />}
+            </div>
+          </div>;
+        })}
+      </section>
       <SectionHeader title="Activity & Spikes" description="Spot unusual intervals and investigate what drove them." expanded={activityOpen} controls={activityId} onToggle={() => setActivityOpen(v => !v)} />
       <div id={activityId} hidden={!activityOpen}>
       {/* IQ Banner */}
@@ -1380,7 +1409,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
           selectedBucket={selectedBucket}
           onSelectBucket={handleSelectBucket}
           onAssist={() => setAssistOpen(true)}
-          onDeepDive={() => setDeepDiveOpen(true)}
+          onDeepDive={() => { setPriorityCandidate(null); setDeepDiveOpen(true); }}
           onForecast={() => setForecastOpen(true)}
           onCalendar={() => setCalendarOpen(true)}
           deploymentBuckets={deploymentBuckets}
@@ -1469,7 +1498,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
         />
       )}
 
-      {deepDiveOpen && <DeepDivePanel metrics={heatMetrics ?? []} candidates={deepDiveCandidates} resolveTarget={resolveDeepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} showAllBucketPatterns onClose={() => setDeepDiveOpen(false)} />}
+      {deepDiveOpen && <DeepDivePanel metrics={heatMetrics ?? []} candidates={priorityCandidate ? [priorityCandidate] : deepDiveCandidates} resolveTarget={resolveDeepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} showAllBucketPatterns onClose={() => { setDeepDiveOpen(false); setPriorityCandidate(null); }} />}
 
       {/* Hotness Assist panel */}
       {assistOpen && (
