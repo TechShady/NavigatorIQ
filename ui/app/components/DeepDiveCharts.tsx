@@ -9,7 +9,7 @@ export function SpikeTimeline({ events, startMs, bucketMs }: { events: (boolean 
   const bins = deepDiveTimelineBins(events, 120);
   return <figure style={{ margin: "10px 0" }}>
     <figcaption><strong>30-day spike timeline</strong> · color shows the share of valid buckets elevated in each display group</figcaption>
-    <svg role="img" aria-label="30-day spike timeline. Red groups contain elevated buckets; gray groups have no valid data. The lower strip shows data coverage." viewBox={`0 0 ${bins.length} 16`} preserveAspectRatio="none" style={{ display: "block", width: "100%", height: 48, marginTop: 6 }}>
+    <svg role="img" aria-label="30-day spike timeline. Red groups contain elevated buckets; gray groups have no valid data. The lower strip shows data coverage." viewBox={`0 0 ${bins.length} 16`} preserveAspectRatio="none" style={{ display: "block", width: "100%", height: 96, marginTop: 6 }}>
       {bins.map((bin, index) => {
         const ratio = bin.valid ? bin.elevated / bin.valid : 0;
         const intensity = ratio ? 0.3 + 0.7 * Math.sqrt(ratio) : 0;
@@ -18,8 +18,8 @@ export function SpikeTimeline({ events, startMs, bucketMs }: { events: (boolean 
         return <g key={bin.start}><title>{title}</title><rect x={index} y="0" width="1" height="11" fill={color} /><rect x={index} y="13" width="1" height="3" fill={colors.missing} /><rect x={index} y="13" width="1" height={3 * bin.valid / (bin.end - bin.start)} fill={colors.baseline} /></g>;
       })}
     </svg>
-    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginTop: 3 }}><span>{new Date(startMs).toLocaleString()}</span><span>{new Date(startMs + events.length * bucketMs).toLocaleString()}</span></div>
-    <div style={{ fontSize: 11, opacity: 0.8 }}>Dark = no spikes · red = spikes (brighter means a higher share) · gray = no data · lower strip = coverage. Groups are visual only; counts use original buckets.</div>
+    <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6, fontSize: 22, marginTop: 3 }}><span>{new Date(startMs).toLocaleString()}</span><span>{new Date(startMs + events.length * bucketMs).toLocaleString()}</span></div>
+    <div style={{ fontSize: 22, opacity: 0.8 }}>Dark = no spikes · red = spikes (brighter means a higher share) · gray = no data · lower strip = coverage. Groups are visual only; counts use original buckets.</div>
   </figure>;
 }
 
@@ -39,16 +39,16 @@ function ComparisonBars({ title, rows }: { title: string; rows: BarRow[] }) {
   if (!rows.length) return null;
   return <figure style={{ margin: "10px 0" }}>
     <figcaption><strong>{title}</strong> · percentage of eligible buckets</figcaption>
-    <div style={{ fontSize: 11, opacity: 0.8 }}>Scale: 0–100% · counts and denominators shown for each bar</div>
+    <div style={{ fontSize: 22, opacity: 0.8 }}>Scale: 0–100% · counts and denominators shown for each bar</div>
     {rows.map(row => <div key={row.label} style={{ marginTop: 8, breakInside: "avoid" }}>
       <strong>{row.label}</strong>
       {row.series.map(series => <div key={series.name} style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, flexWrap: "wrap" }}>
-        <span style={{ width: 120, fontSize: 11 }}>{series.name}</span>
-        <svg aria-hidden="true" viewBox="0 0 100 8" preserveAspectRatio="none" style={{ width: "100%", maxWidth: 250, height: 9, flex: "1 1 100px" }}>
+        <span style={{ width: 240, maxWidth: "100%", fontSize: 22 }}>{series.name}</span>
+        <svg aria-hidden="true" viewBox="0 0 100 8" preserveAspectRatio="none" style={{ width: "100%", maxWidth: 500, height: 18, flex: "1 1 200px", minWidth: 0 }}>
           <rect x="0" y="0" width="100" height="8" fill={colors.quiet} />
           {series.total > 0 && <rect x="0" y="0" width={100 * series.count / series.total} height="8" fill={series.color} />}
         </svg>
-        <span style={{ fontSize: 11 }}>{series.count}/{series.total} ({percent(series.count, series.total)})</span>
+        <span style={{ fontSize: 22 }}>{series.count}/{series.total} ({percent(series.count, series.total)})</span>
       </div>)}
     </div>)}
   </figure>;

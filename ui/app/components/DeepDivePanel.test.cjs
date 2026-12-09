@@ -27,7 +27,7 @@ test("Deep Dive renders and switches only the available spike tabs", async () =>
       if (args[0][0]?.label === "Changed") throw new Error("History unavailable");
       return { series: [], errors: [], startMs: 0 };
     } },
-    "./PopupWindow": { PopupWindow: ({ children }) => React.createElement("div", null, children), PopupCloseButton: ({ children, ...props }) => React.createElement("button", props, children) },
+    "./PopupWindow": { PopupWindow: ({ children, ...props }) => React.createElement("div", props, children), PopupCloseButton: ({ children, ...props }) => React.createElement("button", props, children) },
     "./DeepDiveCharts": {},
     "../deepDiveEvidence": {},
     "../deepDiveContext": {},
@@ -46,6 +46,9 @@ test("Deep Dive renders and switches only the available spike tabs", async () =>
   try {
     await act(async () => root.render(React.createElement(loaded.exports.DeepDivePanel, props)));
     assert.equal(tabs().length, 4);
+    assert.equal(document.querySelector('[role="status"]').parentElement.style.fontSize, "24px");
+    assert.equal(tabs()[0].style.fontSize, "inherit");
+    assert.equal(document.querySelector('[aria-label="Export Deep Dive as PDF"]').style.fontSize, "24px");
     await act(async () => tabs()[3].click());
     assert.equal(resolved.at(-1), candidates[3]);
     await act(async () => root.render(React.createElement(loaded.exports.DeepDivePanel, { ...props, candidates: candidates.slice(0, 3) })));
@@ -77,4 +80,31 @@ test("Deep Dive renders and switches only the available spike tabs", async () =>
     delete global.navigator;
     delete global.IS_REACT_ACT_ENVIRONMENT;
   }
+});
+
+test("Deep Dive charts use enlarged, responsive bars while preserving values", () => {
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const filename = path.join(__dirname, "DeepDiveCharts.tsx");
+  const loaded = new Module(filename, module);
+  loaded.filename = filename;
+  loaded.require = (id) => id === "../deepDiveAnalysis"
+    ? { deepDiveTimelineBins: () => [{ start: 0, end: 1, valid: 1, elevated: 1 }] }
+    : require(id);
+  loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true },
+  }).outputText, filename);
+  const indicator = { label: "TTFB", count: 13, eligible: 16, baselineCount: 19, baselineEligible: 269 };
+  const html = renderToStaticMarkup(React.createElement(React.Fragment, null,
+    React.createElement(loaded.exports.IndicatorChart, { title: "Leading indicators", indicators: [indicator] }),
+    React.createElement(loaded.exports.SpikeTimeline, { events: [true], startMs: 0, bucketMs: 60000 }),
+  ));
+  const dom = new JSDOM(html);
+  const bar = dom.window.document.querySelector('svg[aria-hidden="true"]');
+  assert.equal(bar.style.height, "18px");
+  assert.equal(bar.style.maxWidth, "500px");
+  assert.equal(bar.parentElement.style.flexWrap, "wrap");
+  assert.equal(bar.nextElementSibling.style.fontSize, "22px");
+  assert.match(bar.nextElementSibling.textContent, /13\/16 \(81\.3%\)/);
+  assert.equal(dom.window.document.querySelector('svg[role="img"]').style.height, "96px");
+  dom.window.close();
 });

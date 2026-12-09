@@ -84,10 +84,10 @@ export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, ris
   return <div style={card}>
     <strong>Dimension recurrence scan · opt-in</strong>
     <div>Scan up to 25 values per metric and Follow the Red dimension. This may run many queries and consume Grail resources.</div>
-    <button type="button" disabled={running} onClick={() => setRequest(previous => ({ key, id: (previous?.id ?? 0) + 1 }))} style={{ marginTop: 6, background: "#315795", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer" }}>
+    <button type="button" disabled={running} onClick={() => setRequest(previous => ({ key, id: (previous?.id ?? 0) + 1 }))} style={{ marginTop: 6, background: "#315795", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer", fontSize: "inherit" }}>
       {data ? "Run dimension scan again" : "Run dimension scan"}
     </button>
-    {running && <><div role="status">{status?.text}</div><button type="button" onClick={() => { setRequest(null); setStatus(null); }}>Cancel scan</button></>}
+    {running && <><div role="status">{status?.text}</div><button type="button" style={{ fontSize: "inherit" }} onClick={() => { setRequest(null); setStatus(null); }}>Cancel scan</button></>}
     {error?.key === key && <div role="alert">Dimension scan failed: {error.text}</div>}
     {data && <>
       <div>History: {new Date(data.startMs).toLocaleString()} – {new Date(data.endMs).toLocaleString()}. Candidate selection uses the highest whole-window aggregate (lowest for inverted metrics), not recurrence; rare recurring rows may be missed. Frontend discovery excludes non-positive aggregate values. Configured row queries may impose their own filters or limits.</div>

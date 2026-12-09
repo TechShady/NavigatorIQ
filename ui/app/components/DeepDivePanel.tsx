@@ -178,8 +178,8 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
     doc.title = mode === "patterns" ? "Deep Dive - All-Bucket Patterns" : `Deep Dive - ${candidate.metric.label}`;
     const style = doc.createElement("style");
     style.textContent = `
-      body { font: 13px 'Segoe UI', system-ui, sans-serif; color: #172033; margin: 28px; }
-      h1 { font-size: 22px; margin: 0 0 5px; }
+      body { font: 26px 'Segoe UI', system-ui, sans-serif; color: #172033; margin: 28px; }
+      h1 { font-size: 44px; margin: 0 0 5px; }
       .meta { color: #4b5563; margin: 5px 0; }
       .report { display: block !important; overflow: visible !important; max-height: none !important; }
       .report * { color: #172033 !important; background: transparent !important; opacity: 1 !important; }
@@ -217,25 +217,25 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
 
   return createPortal(
     <div style={{ position: "fixed", inset: 0, zIndex: 100020, background: "rgba(0,0,0,0.65)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18 }}>
-      <PopupWindow style={{ background: "#14182e", border: "1px solid rgba(69,137,255,0.35)", borderRadius: 12, color: "#e8eeff", width: 900, maxWidth: "95vw", maxHeight: "90vh", display: "flex", flexDirection: "column", padding: 20 }}>
+      <PopupWindow style={{ background: "#14182e", border: "1px solid rgba(69,137,255,0.35)", borderRadius: 12, color: "#e8eeff", width: 1600, maxWidth: "95vw", maxHeight: "90vh", boxSizing: "border-box", overflowY: "auto", display: "flex", flexDirection: "column", padding: 20, fontSize: 24 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <div><strong style={{ fontSize: 17 }}>Deep Dive</strong><div style={{ fontSize: 12, opacity: 0.6 }}>{mode === "patterns" ? "All-Bucket Patterns · persona-wide" : <>{candidate?.metric.label ?? "No spike selected"}{currentResult?.target ? ` · ${currentResult.target.label}` : " · persona-wide"}</>}</div></div>
+          <div><strong style={{ fontSize: 34 }}>Deep Dive</strong><div style={{ fontSize: 24, opacity: 0.6 }}>{mode === "patterns" ? "All-Bucket Patterns · persona-wide" : <>{candidate?.metric.label ?? "No spike selected"}{currentResult?.target ? ` · ${currentResult.target.label}` : " · persona-wide"}</>}</div></div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <button type="button" onClick={exportPdf} disabled={mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult} title="Open a printable Deep Dive report" aria-label="Export Deep Dive as PDF" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? "not-allowed" : "pointer", opacity: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? 0.5 : 1, fontSize: 12, fontWeight: 600 }}>📄 PDF</button>
-            <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 20 }}>×</PopupCloseButton>
+            <button type="button" onClick={exportPdf} disabled={mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult} title="Open a printable Deep Dive report" aria-label="Export Deep Dive as PDF" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? "not-allowed" : "pointer", opacity: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? 0.5 : 1, fontSize: 24, fontWeight: 600 }}>📄 PDF</button>
+            <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 40 }}>×</PopupCloseButton>
           </div>
         </div>
         {(candidates.length > 1 || (showAllBucketPatterns && candidates.length > 0)) && <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>{candidates.map((item, index) => (
-          <button key={`${item.bucketIndex}:${item.metric.label}`} onClick={() => { setSelected(index); setMode("spike"); }} style={{ background: mode === "spike" && index === selectedIndex ? "#315795" : "#232b42", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer" }}>
+          <button key={`${item.bucketIndex}:${item.metric.label}`} onClick={() => { setSelected(index); setMode("spike"); }} style={{ background: mode === "spike" && index === selectedIndex ? "#315795" : "#232b42", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer", fontSize: "inherit" }}>
             Spike {index + 1}: {item.metric.label} · bucket {item.bucketIndex + 1}
           </button>
         ))}</div>}
         {showAllBucketPatterns && <div style={{ marginBottom: 12 }}>
-          <button type="button" aria-pressed={mode === "patterns"} onClick={() => { setPatternsRequested(true); setMode("patterns"); }} style={{ background: mode === "patterns" ? "#315795" : "#232b42", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer" }}>All-Bucket Patterns</button>
+          <button type="button" aria-pressed={mode === "patterns"} onClick={() => { setPatternsRequested(true); setMode("patterns"); }} style={{ background: mode === "patterns" ? "#315795" : "#232b42", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer", fontSize: "inherit" }}>All-Bucket Patterns</button>
         </div>}
-        <div ref={reportRef} style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, fontSize: 12 }}>
+        <div ref={reportRef} style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, minHeight: 0, fontSize: 24 }}>
           {(mode === "spike" ? loading : patternsLoading || (!currentPatterns && !patternsError)) && <div role="status" style={{ textAlign: "center", padding: 24 }}>
-            <span style={{ display: "inline-block", animation: "deep-dive-spin 1s linear infinite", fontSize: 24 }}>◌</span>
+            <span style={{ display: "inline-block", animation: "deep-dive-spin 1s linear infinite", fontSize: 48 }}>◌</span>
             <style>{`@keyframes deep-dive-spin { to { transform: rotate(360deg); } }`}</style>
             <div>Analyzing {analysisDays ?? 30} days at {bucketMs / 60000}-minute resolution (parallelized queries). This may take a while.</div>
           </div>}
@@ -272,7 +272,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
                     <div>Selected-bucket topology is not assumed to describe this historical episode.</div>
                   </details></li>;
                 })}</ol>
-                {evidence.episodes.length > 10 && <button type="button" onClick={() => setShowAllEpisodes(!showAllEpisodes)} style={{ background: "transparent", color: "#7ab4ff", border: "1px solid #4589ff", borderRadius: 4, padding: "3px 8px", cursor: "pointer" }}>{showAllEpisodes ? "Show top 10" : `Show all ${evidence.episodes.length} episodes`}</button>}
+                {evidence.episodes.length > 10 && <button type="button" onClick={() => setShowAllEpisodes(!showAllEpisodes)} style={{ background: "transparent", color: "#7ab4ff", border: "1px solid #4589ff", borderRadius: 4, padding: "3px 8px", cursor: "pointer", fontSize: "inherit" }}>{showAllEpisodes ? "Show top 10" : `Show all ${evidence.episodes.length} episodes`}</button>}
               </>}
               <div>{evidence.problemEpisodes === null ? "Problem overlap is unknown." : `${evidence.problemEpisodes}/${result.analysis.episodes} episodes overlap a matching retained problem on the selected entity.`}</div>
               <div>Problem search covers retained records from {new Date(result.startMs - 60 * 86400000).toLocaleDateString()} through query time, using the latest retained snapshot per problem and its affected-entity IDs. A problem opened before that search horizon, expired retention, permissions, or changing entity attribution can hide a match. Overlap is temporal, not proof of cause.</div>
