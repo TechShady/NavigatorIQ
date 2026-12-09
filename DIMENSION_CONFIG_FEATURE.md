@@ -10,12 +10,12 @@ This release adds customizable dimension configuration to NavigatorIQ metrics, a
 
 ### 1. Dimension Configuration in Metrics
 Each metric can now have an associated `dimensionConfig` that specifies:
-- **dimensions** (required): Comma-separated list of dimension keys or DQL expressions
+- **dimensions** (required): Comma-separated dimension field names; `entityName(dt.entity.*)` is also accepted
 - **label** (optional): Display name for the dimension split (e.g., "by Service & Handler")
 
 ### 2. Settings UI Enhancement
 The SettingsPanel now includes a new **"Follow the Red — Dimension Split"** section for each metric with:
-- **Dimensions input**: Enter custom dimensions (e.g., `entityName(dt.entity.service), entityName(dt.entity.service).handler`)
+- **Dimensions input**: Enter dimensions (e.g., `entityName(dt.entity.host), host.os`)
 - **Dimension presets**: Quick-select buttons for common metric types (services, frontend, hosts, K8s, etc.)
 - **Label input**: Optional display name for the dimension configuration
 
@@ -85,18 +85,17 @@ export interface HeatMetricConfig {
 ```
 
 ### Query Building (`ExploreModal.tsx`)
-The `buildExploreQuery` function now:
-- Accepts an optional `dimensionConfig` parameter
-- Uses custom dimensions in the `by:` clause when provided
-- Fallback to default entity field if no dimension config exists
-- Passes dimensions through both current and previous period queries for trend comparison
+Standard metric queries group by one configured dimension at a time and render separate sections.
+Each section uses the same dimension for its current and previous period queries. Frontend metrics
+default to separate app and page sections; other standard metrics default to their entity field.
+Custom drill-down DQL retains its explicitly configured grouping.
 
 ### Data Flow
 1. User configures metric dimensions in Settings Panel
 2. Settings are saved to Dynatrace user state
 3. When user clicks "Follow the Red", AssessmentPanel passes dimensionConfig to ExploreModal
-4. ExploreModal uses dimensions to build the DQL query
-5. Query results are grouped and displayed by configured dimensions
+4. ExploreModal builds independent DQL queries for each configured dimension
+5. Query results are displayed in a separate section per dimension
 
 ## User Guide Updates
 
@@ -126,17 +125,16 @@ Updated `USER_GUIDE.md` with comprehensive documentation:
 1. Navigate to Assessment Panel with Developer persona
 2. Find a Red/Yellow "Error Count" metric
 3. Click the "Follow the Red" (↗) button
-4. Verify the drill-down query groups by your configured dimensions
-5. Results should be sorted by error count
-6. Verify dimension label appears in the UI (if set)
+4. Verify each dimension has its own drill-down section
+5. Results should be sorted by error count within each section
 
 ### Test Case 3: Multiple Dimensions
 1. Edit a frontend metric (e.g., "LCP")
 2. Set dimensions to: `frontend.name, page.name`
 3. Set label to: "by App & Page"
 4. Click "Follow the Red" for LCP
-5. Verify results show combinations of frontend name and page name
-6. Rows should be grouped by both dimensions
+5. Verify separate frontend-name and page-name sections appear
+6. Verify each row is grouped only by its section's dimension
 
 ### Test Case 4: Custom Persona Dimensions
 1. Create a custom persona (Settings → Personas tab)
@@ -148,17 +146,17 @@ Updated `USER_GUIDE.md` with comprehensive documentation:
 ### Test Case 5: Empty Dimensions Fallback
 1. Edit a metric and clear the Dimensions field
 2. Save and use "Follow the Red"
-3. Verify it falls back to the default entity field for that metric type
+3. Verify it falls back to the default dimensions for that metric type
 4. No errors should occur
 
 ## Breaking Changes
 
-None. The `dimensionConfig` field is optional on `HeatMetricConfig`, so existing metrics continue to work with their default entity fields.
+Existing saved standard-metric configurations with multiple dimensions now produce separate sections rather than combinations.
 
 ## Backward Compatibility
 
-- Metrics without `dimensionConfig` use the original behavior (grouping by entity field)
-- Existing saved settings are not affected
+- Metrics without `dimensionConfig` use the default dimensions for their metric type
+- Existing saved settings remain valid
 - Existing metrics in custom personas continue to work without dimension config
 
 ## Files Modified

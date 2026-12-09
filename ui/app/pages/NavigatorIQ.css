@@ -22,6 +22,26 @@
   padding: 20px 24px;
 }
 
+.iq-persona-spinner {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  border: 2px solid rgba(122, 180, 255, 0.3);
+  border-top-color: #7ab4ff;
+  border-radius: 50%;
+  animation: iq-persona-spin 0.8s linear infinite;
+}
+
+@keyframes iq-persona-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iq-persona-spinner { animation-duration: 2s; }
+}
+
 /* Timeframe tab buttons */
 .iq-tab {
   padding: 6px 12px;

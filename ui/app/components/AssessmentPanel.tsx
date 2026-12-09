@@ -1,5 +1,5 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 import type { Assessment, AssessmentItem, Trend, HeatBucketDetail, PersonaId, HeatMetricConfig } from "../types";
@@ -7,8 +7,11 @@ import type { DavisProblemsResult } from "../queries";
 import { HotnessAssistButton, HotnessAssistPanel } from "./HotnessAssist";
 import { HotnessForecastPanel } from "./HotnessForecastPanel";
 import { HotnessCalendarPanel } from "./HotnessCalendarPanel";
-import { DqlExploreModal, ExploreModal } from "./ExploreModal";
+import { DqlExploreModal, ExploreModal, resolveDeepDiveTarget } from "./ExploreModal";
 import { buildDqlDrilldownQuery } from "../queries";
+import { selectDeepDiveCandidates } from "../deepDiveAnalysis";
+import { analyzeProblemBuckets } from "../problemAssessment";
+import { DeepDivePanel } from "./DeepDivePanel";
 
 interface HealthReading { score: number; ts: number; }
 
@@ -29,6 +32,9 @@ interface AssessmentPanelProps {
   from?: string;
   to?: string;
   onZoomRange?: (from: string, to: string) => void;
+  deepDiveRiskZ?: number;
+  deepDiveLookback?: number;
+  deepDiveAnalysisDays?: number;
 }
 
 // ─── Drag hook ─────────────────────────────────────────────────────────────
@@ -89,7 +95,7 @@ function AppButton({ label, onClick, color = "#4589FF" }: { label: string; onCli
 // ─── Bucket Diagnosis Panel ─────────────────────────────────────────────────
 
 function BucketDiagPanel({
-  detail, bucketLabel, pos, onDragStart, onClose, heatMetrics, intervalMinutes, from, to,
+  detail, bucketLabel, pos, onDragStart, onClose, heatMetrics, intervalMinutes, from, to, deepDiveRiskZ, deepDiveLookback,
 }: {
   detail: HeatBucketDetail; bucketLabel: string;
   pos: { x: number; y: number };
@@ -99,12 +105,18 @@ function BucketDiagPanel({
   intervalMinutes?: number;
   from?: string;
   to?: string;
+  deepDiveRiskZ: number;
+  deepDiveLookback: number;
 }) {
   const [exploreMetric, setExploreMetric] = useState<
     | { kind: "metric"; key: string; label: string; dimensionConfig?: { dimensions: string; label?: string }; drilldownLinkTemplate?: string }
     | { kind: "dql"; query: string; metric: HeatMetricConfig }
     | null
   >(null);
+  
+  // Compute analysis days based on timeframe
+  const computedAnalysisDays = calculateDeepDiveAnalysisDays(from ?? "now()-2h", to ?? "now()");
+  
   const levelColor = (z: number) => z >= 2.5 ? "#FF073A" : z >= 1.5 ? "#FF3D9A" : z >= 0.75 ? "#FFF04D" : "#4589FF";
   const levelLabel = (z: number) => z >= 2.5 ? "Critical Spike" : z >= 1.5 ? "Warm" : z >= 0.75 ? "Elevated" : "Normal";
 
@@ -260,11 +272,17 @@ function BucketDiagPanel({
             to={to ?? "now()"}
             dimensionConfig={exploreMetric.dimensionConfig}
             drilldownLinkTemplate={exploreMetric.drilldownLinkTemplate}
+            heatMetrics={heatMetrics}
+            bucketIndex={detail.bucketIndex}
+            bucketMs={(intervalMinutes ?? 5) * 60000}
+            riskZ={deepDiveRiskZ}
+            lookback={deepDiveLookback}
+            analysisDays={computedAnalysisDays}
             onClose={() => setExploreMetric(null)}
           />
         )}
         {exploreMetric?.kind === "dql" && (
-          <DqlExploreModal query={exploreMetric.query} metric={exploreMetric.metric} from={from ?? "now()-2h"} to={to ?? "now()"} onClose={() => setExploreMetric(null)} />
+          <DqlExploreModal query={exploreMetric.query} metric={exploreMetric.metric} from={from ?? "now()-2h"} to={to ?? "now()"} onClose={() => setExploreMetric(null)} heatMetrics={heatMetrics} bucketIndex={detail.bucketIndex} bucketMs={(intervalMinutes ?? 5) * 60000} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedAnalysisDays} />
         )}
       </div>
       {/* Concurrent signals — other metrics also elevated in this bucket */}
@@ -314,6 +332,22 @@ function parseDqlTime(s: string): number {
   return isNaN(d.getTime()) ? Date.now() : d.getTime();
 }
 
+function calculateDeepDiveAnalysisDays(from: string, to: string): number {
+  const start = parseDqlTime(from);
+  const end = parseDqlTime(to);
+  const durationMs = end - start;
+  const durationDays = durationMs / 86400000;
+  
+  // Scale analysis window based on selected timeframe to avoid excessive data scanning
+  if (durationDays <= 0.1) return 1;         // Last 2 hours → analyze last 1 day
+  if (durationDays <= 0.5) return 2;         // Last 12 hours → analyze last 2 days
+  if (durationDays <= 1) return 3;           // Last 24 hours → analyze last 3 days
+  if (durationDays <= 2) return 5;           // Last 2 days → analyze last 5 days
+  if (durationDays <= 7) return 14;          // Last 7 days → analyze last 14 days
+  if (durationDays <= 14) return 21;         // Last 14 days → analyze last 21 days
+  return 30;                                 // 30+ days → analyze full 30 days
+}
+
 function fmtZoomTime(ms: number): string {
   return new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
@@ -325,11 +359,12 @@ function fmtDuration(ms: number): string {
 }
 
 function ClickableHeatStrip({
-  scores, bucketLabel, selectedBucket, onSelectBucket, onAssist, onForecast, onCalendar, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, from = "now()-2h", to = "now()", onZoomRange, visible,
+  scores, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, from = "now()-2h", to = "now()", onZoomRange, visible,
 }: {
   scores: number[]; bucketLabel: string; selectedBucket: number | null;
   onSelectBucket: (i: number | null) => void;
   onAssist: () => void;
+  onDeepDive: () => void;
   onForecast: () => void;
   onCalendar?: () => void;
   persona?: PersonaId;
@@ -434,6 +469,7 @@ function ClickableHeatStrip({
           <span style={{ fontSize: 11, color: "rgba(255,255,255,0.55)" }}>Select a bucket to investigate {String.fromCharCode(183)} drag to zoom ({scores.length} intervals)</span>
         </div>
         <div style={{ display: "flex", gap: 6 }}>
+          <button onClick={onDeepDive} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }}><span aria-hidden="true">🔬</span> Deep Dive</button>
           <HotnessAssistButton onClick={onAssist} />
           {onCalendar && (
             <button
@@ -863,8 +899,8 @@ function SeveritySection({ severity, items, label, defaultOpen, onForecast, onUp
 
 // ─── Health sparkline ─────────────────────────────────────────────────────
 
-function HealthSparkline({ readings, currentScore, heatScores, onPeakClick, onBestClick }: {
-  readings: HealthReading[]; currentScore: number; heatScores?: number[];
+function HealthSparkline({ readings, currentScore, health, heatScores, onPeakClick, onBestClick }: {
+  readings: HealthReading[]; currentScore: number; health: "red" | "yellow" | "green"; heatScores?: number[];
   onPeakClick?: (idx: number) => void; onBestClick?: (idx: number) => void;
 }) {
   const useHeat = heatScores && heatScores.length >= 2;
@@ -879,7 +915,7 @@ function HealthSparkline({ readings, currentScore, heatScores, onPeakClick, onBe
   const pts = plotData.map((v, i) => `${xOf(i)},${yOf(v)}`).join(" ");
   const lastV = plotData[plotData.length - 1];
   const trend = plotData.length >= 2 ? plotData[plotData.length - 1] - plotData[plotData.length - 2] : 0;
-  const color = currentScore >= 80 ? "#10B981" : currentScore >= 50 ? "#F59E0B" : "#EF4444";
+  const color = health === "green" ? "#10B981" : health === "yellow" ? "#F59E0B" : "#EF4444";
 
   // Peak and best indices via reduce (avoids indexOf float-equality issues)
   const peakIdx = useHeat ? heatScores.reduce((pi, v, i) => v > heatScores[pi] ? i : pi, 0) : -1;
@@ -990,6 +1026,228 @@ function HealthBadge({ health }: { health: "red" | "yellow" | "green" }) {
   );
 }
 
+// ─── Deployment analysis ──────────────────────────────────────────────────
+
+interface DeploymentAnalysis {
+  totalDeployments: number;
+  deploymentEvents: Array<{
+    index: number;
+    beforeScore: number | null;
+    afterScore: number | null;
+    impact: "improved" | "degraded" | "neutral" | "unavailable";
+  }>;
+  positiveImpact: number;
+  negativeImpact: number;
+  overallTrend: string;
+}
+
+function analyzeDeploymentImpact(deploymentBuckets: boolean[], heatScores: number[]): DeploymentAnalysis {
+  const events: DeploymentAnalysis["deploymentEvents"] = [];
+  let positive = 0, negative = 0;
+  const aligned = deploymentBuckets.length === heatScores.length + 1 && heatScores.length > 0;
+
+  for (let i = 0; i < deploymentBuckets.length; i++) {
+    if (!deploymentBuckets[i]) continue;
+
+    const before = aligned && i > 0 ? heatScores[i - 1] : undefined;
+    const after = aligned ? heatScores[i + 1] : undefined;
+    const beforeScore = typeof before === "number" && Number.isFinite(before) ? before : null;
+    const afterScore = typeof after === "number" && Number.isFinite(after) ? after : null;
+
+    let impact: DeploymentAnalysis["deploymentEvents"][number]["impact"] = "unavailable";
+    if (beforeScore !== null && afterScore !== null) {
+      impact = "neutral";
+      if (afterScore < beforeScore) {
+        impact = "improved";
+        positive++;
+      } else if (afterScore > beforeScore) {
+        impact = "degraded";
+        negative++;
+      }
+    }
+
+    events.push({ index: i, beforeScore, afterScore, impact });
+  }
+
+  const totalDeployments = deploymentBuckets.filter((d) => d).length;
+  const overallTrend = positive > negative ? "More deployment buckets were followed by lower heat" : negative > positive ? "More deployment buckets were followed by higher heat" : "Deployment buckets show mixed or unavailable heat changes";
+
+  return { totalDeployments, deploymentEvents: events, positiveImpact: positive, negativeImpact: negative, overallTrend };
+}
+
+function AssessmentBucketRow({ title, status, tone, before, current, after, available, onSelect }: {
+  title: string; status: string; tone: "red" | "green" | "neutral"; before: number | null; current: number | null; after: number | null;
+  available: boolean; onSelect: () => void;
+}) {
+  const colors = {
+    red: { background: "#782335", border: "#FF667A", badge: "#FFCAD1" },
+    green: { background: "#07543E", border: "#38D99B", badge: "#B7F9D8" },
+    neutral: { background: "#31374A", border: "#8995AD", badge: "#E0E7F5" },
+  }[tone];
+  const score = (value: number | null) => value === null ? "N/A" : `Z=${value.toFixed(2)}`;
+  const delta = before === null || after === null ? null : after - before;
+  return (
+    <button type="button" disabled={!available} onClick={onSelect}
+      title={available ? "Open this bucket in Bucket Diagnosis" : "Bucket Diagnosis is unavailable because the bucket is incomplete, missing, or timelines differ"}
+      style={{ width: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 24px", padding: "14px 18px", background: colors.background, borderRadius: 8, marginBottom: 8, border: `1px solid ${colors.border}`, borderLeft: `5px solid ${colors.border}`, color: "#fff", textAlign: "left", cursor: available ? "pointer" : "not-allowed" }}>
+      <span style={{ flex: "1 1 235px", minWidth: 0, fontSize: 15, fontWeight: 700 }}>{title}</span>
+      <span style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px", fontSize: 13, color: "#F2F5FA" }}>
+        <span>Before <strong>{score(before)}</strong></span>
+        <span>Bucket <strong>{score(current)}</strong></span>
+        <span>After <strong>{score(after)}</strong></span>
+        <span>Change <strong>{delta === null ? "N/A" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)} Z`}</strong></span>
+      </span>
+      <span style={{ flexShrink: 0, color: colors.badge, fontSize: 14, fontWeight: 800 }}>{status}</span>
+      <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#fff" }}>{available ? "Open bucket →" : "Bucket unavailable"}</span>
+    </button>
+  );
+}
+
+function DeploymentAssessment({ deploymentBuckets, heatScores, bucketLabel, bucketDetails, onSelectBucket }: { deploymentBuckets: boolean[]; heatScores: number[]; bucketLabel: string; bucketDetails: HeatBucketDetail[]; onSelectBucket: (index: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const analysis = useMemo(() => analyzeDeploymentImpact(deploymentBuckets, heatScores), [deploymentBuckets, heatScores]);
+  const deploymentId = useId();
+
+  if (analysis.totalDeployments === 0) return null;
+
+  return (
+    <div style={{ marginBottom: 20 }}>
+      <SectionHeader
+        title="Deployment Assessment"
+        description={`${analysis.totalDeployments} ${bucketLabel} deployment bucket(s) detected. Comparing activity heat before and after.`}
+        expanded={open}
+        controls={deploymentId}
+        onToggle={() => setOpen((v) => !v)}
+        summary={
+          <span style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+            {[
+              { v: analysis.positiveImpact, label: "Lower", color: "#10B981" },
+              { v: analysis.negativeImpact, label: "Higher", color: "#EF4444" },
+            ].map((s) => (
+              <span key={s.label} style={{ fontSize: 12, fontWeight: 600, color: s.color, whiteSpace: "nowrap" }}>
+                {s.v} {s.label}
+              </span>
+            ))}
+          </span>
+        }
+      />
+
+      {open && (
+        <div style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 8, padding: 16, marginBottom: 20 }} id={deploymentId}>
+          {/* Overall trend */}
+          <div style={{ marginBottom: 16, padding: 12, background: "rgba(255,255,255,0.05)", borderRadius: 6, borderLeft: `3px solid ${analysis.positiveImpact > analysis.negativeImpact ? "#10B981" : analysis.negativeImpact > analysis.positiveImpact ? "#EF4444" : "#F59E0B"}` }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "rgba(255,255,255,0.7)" }}>Observation</div>
+            <div style={{ fontSize: 13, color: "#fff", marginTop: 4, fontWeight: 600 }}>{analysis.overallTrend}</div>
+            {analysis.totalDeployments > 0 && (
+              <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", marginTop: 6 }}>
+                {analysis.positiveImpact} of {analysis.totalDeployments} deployment buckets had lower heat after than before. Heat changes are associations, not proof of deployment impact or health improvement.
+              </div>
+            )}
+          </div>
+
+          {/* Deployment events */}
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 10 }}>Deployment Events</div>
+            {analysis.deploymentEvents.map((evt, i) => {
+              const impactLabel = evt.impact === "improved" ? "Lower heat" : evt.impact === "degraded" ? "Higher heat" : evt.impact === "neutral" ? "Unchanged" : "Comparison unavailable";
+              const available = deploymentBuckets.length === heatScores.length + 1 && bucketDetails[evt.index]?.bucketIndex === evt.index;
+              return (
+                <AssessmentBucketRow key={evt.index} title={`Deployment #${i + 1} · Bucket ${evt.index + 1}`} status={impactLabel}
+                  tone={evt.impact === "improved" ? "green" : evt.impact === "degraded" ? "red" : "neutral"}
+                  before={evt.beforeScore} current={deploymentBuckets.length === heatScores.length + 1 && Number.isFinite(heatScores[evt.index]) ? heatScores[evt.index] : null} after={evt.afterScore}
+                  available={available} onSelect={() => onSelectBucket(evt.index)} />
+              );
+            })}
+          </div>
+
+          {/* Recommendations */}
+          <div style={{ padding: 12, background: "rgba(69,137,255,0.1)", borderRadius: 6, border: "1px solid rgba(69,137,255,0.3)" }}>
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "#a9ceff", marginBottom: 8 }}>💡 Recommendations</div>
+            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12, color: "rgba(255,255,255,0.7)", lineHeight: 1.5 }}>
+              {analysis.negativeImpact > analysis.positiveImpact ? (
+                <>
+                  <li>Review deployments in buckets associated with higher heat and check their timing and affected entities.</li>
+                  <li>Consider running diagnostic analysis on the deployed services and infrastructure changes.</li>
+                  <li>Evaluate deployment frequency and batch size to reduce blast radius.</li>
+                </>
+              ) : analysis.positiveImpact > 0 ? (
+                <>
+                  <li>Review the lower-heat buckets alongside their deployment details and monitor for consistency.</li>
+                </>
+              ) : (
+                <>
+                  <li>Heat comparisons may be unchanged or unavailable. Monitor for delayed effects.</li>
+                  <li>Ensure adequate soak time before measuring full impact.</li>
+                </>
+              )}
+            </ul>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onSelectBucket }: { counts: number[]; heatScores: number[]; bucketLabel: string; bucketDetails: HeatBucketDetail[]; onSelectBucket: (index: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const events = useMemo(() => analyzeProblemBuckets(counts, heatScores), [counts, heatScores]);
+  if (!events.length) return null;
+
+  const higher = events.filter((event) => event.change === "higher").length;
+  const lower = events.filter((event) => event.change === "lower").length;
+  const unchanged = events.filter((event) => event.change === "unchanged").length;
+  const unavailable = events.length - higher - lower - unchanged;
+  const total = events.reduce((sum, event) => sum + event.count, 0);
+  const labels = {
+    higher: { text: "Higher heat", tone: "red" as const },
+    lower: { text: "Lower heat", tone: "green" as const },
+    unchanged: { text: "Unchanged", tone: "neutral" as const },
+    unavailable: { text: "Comparison unavailable", tone: "neutral" as const },
+  };
+
+  return (
+    <div style={{ marginBottom: 20 }}>
+      <SectionHeader
+        title="Problem Assessment"
+        description={`${total} problem openings across ${events.length} ${bucketLabel} bucket${events.length === 1 ? "" : "s"}; heat changes counted by bucket.`}
+        expanded={open}
+        controls={id}
+        onToggle={() => setOpen((v) => !v)}
+        summary={<span style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+          {[{ count: higher, label: "Higher", color: "#EF4444" }, { count: lower, label: "Lower", color: "#10B981" }, { count: unchanged, label: "Unchanged", color: "#aaa" }, { count: unavailable, label: "Unavailable", color: "#aaa" }].map((item) => (
+            <span key={item.label} style={{ fontSize: 12, fontWeight: 600, color: item.color, whiteSpace: "nowrap" }}>{item.count} {item.label}</span>
+          ))}
+        </span>}
+      />
+      {open && (
+        <div id={id} style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 8, padding: 16, marginBottom: 20 }}>
+          <div style={{ marginBottom: 16, padding: 12, background: "rgba(255,255,255,0.05)", borderRadius: 6, borderLeft: "3px solid #4589FF", fontSize: 12, color: "rgba(255,255,255,0.7)", lineHeight: 1.5 }}>
+            <strong style={{ color: "#fff" }}>Observation</strong>
+            <div>Heat is compared in the buckets immediately before and after each problem-opening bucket. Summary counts are buckets, not individual problems. Higher heat means a higher activity Z-score, not necessarily worse health.</div>
+            <div>These are timeframe-wide associations, not proof that a problem caused a heat change. Comparisons assume the problem and heat timelines align; equal lengths alone do not guarantee this. Missing neighboring heat scores or differing timeline lengths make a comparison unavailable.</div>
+          </div>
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 10 }}>Problem-opening buckets</div>
+          {events.map((event) => {
+            const label = labels[event.change];
+            const available = counts.length === heatScores.length + 1 && bucketDetails[event.index]?.bucketIndex === event.index;
+            return (
+              <AssessmentBucketRow key={event.index} title={`Bucket ${event.index + 1} · ${event.count} problem${event.count === 1 ? "" : "s"} opened`}
+                status={label.text} tone={label.tone} before={event.beforeScore}
+                current={counts.length === heatScores.length + 1 && Number.isFinite(heatScores[event.index]) ? heatScores[event.index] : null} after={event.afterScore}
+                available={available} onSelect={() => onSelectBucket(event.index)} />
+            );
+          })}
+          <div style={{ padding: 12, background: "rgba(69,137,255,0.1)", borderRadius: 6, border: "1px solid rgba(69,137,255,0.3)", fontSize: 12, color: "rgba(255,255,255,0.7)", lineHeight: 1.5 }}>
+            <strong style={{ color: "#a9ceff" }}>Recommended next step</strong>
+            <div>Investigate problem-opening buckets alongside their heat drivers and review the corresponding problems in Dynatrace. Check affected entities and timing before drawing conclusions.</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Main panel ───────────────────────────────────────────────────────────
 
 function SectionHeader({ title, description, expanded, controls, onToggle, summary }: {
@@ -1014,10 +1272,11 @@ function SectionHeader({ title, description, expanded, controls, onToggle, summa
   );
 }
 
-export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange }: AssessmentPanelProps) {
+export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays }: AssessmentPanelProps) {
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
   const [assistOpen, setAssistOpen] = useState(false);
+  const [deepDiveOpen, setDeepDiveOpen] = useState(false);
   const [forecastOpen, setForecastOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [flashBucket, setFlashBucket] = useState<number | null>(null);
@@ -1027,6 +1286,8 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const sectionId = useId();
   const activityId = `${sectionId}-activity`;
   const timeframeId = `${sectionId}-timeframe`;
+  const deepDiveCandidates = useMemo(() => selectDeepDiveCandidates(assessment.bucketDetails, heatMetrics ?? [], deepDiveRiskZ), [assessment.bucketDetails, heatMetrics, deepDiveRiskZ]);
+  const computedDeepDiveAnalysisDays = useMemo(() => calculateDeepDiveAnalysisDays(from ?? "now()-2h", to ?? "now()"), [from, to]);
 
   const diagDrag = useDrag({ x: 30, y: 120 });
   const assistDrag = useDrag({ x: 50, y: 90 });
@@ -1102,6 +1363,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
             <HealthSparkline
               readings={healthReadings ?? []}
               currentScore={assessment.healthScore}
+              health={assessment.overallHealth}
               heatScores={assessment.heatScores}
               onPeakClick={handlePillClick}
               onBestClick={handlePillClick}
@@ -1118,6 +1380,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
           selectedBucket={selectedBucket}
           onSelectBucket={handleSelectBucket}
           onAssist={() => setAssistOpen(true)}
+          onDeepDive={() => setDeepDiveOpen(true)}
           onForecast={() => setForecastOpen(true)}
           onCalendar={() => setCalendarOpen(true)}
           deploymentBuckets={deploymentBuckets}
@@ -1180,6 +1443,15 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
       })()}
       </div>
 
+      {/* Deployment Assessment */}
+      {deploymentBuckets && deploymentBuckets.some((d) => d) && (
+        <DeploymentAssessment deploymentBuckets={deploymentBuckets} heatScores={assessment.heatScores} bucketLabel={assessment.bucketLabel} bucketDetails={assessment.bucketDetails} onSelectBucket={handleSelectBucket} />
+      )}
+
+      {davisProblemCounts && davisProblemCounts.some((count) => count > 0) && (
+        <ProblemAssessment counts={davisProblemCounts} heatScores={assessment.heatScores} bucketLabel={assessment.bucketLabel} bucketDetails={assessment.bucketDetails} onSelectBucket={handleSelectBucket} />
+      )}
+
       {/* Bucket diagnosis panel */}
       {diagOpen && selectedDetail && (
         <BucketDiagPanel
@@ -1192,8 +1464,12 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
           intervalMinutes={Math.round(bucketMs / 60000)}
           from={from}
           to={to}
+          deepDiveRiskZ={deepDiveRiskZ}
+          deepDiveLookback={deepDiveLookback}
         />
       )}
+
+      {deepDiveOpen && <DeepDivePanel metrics={heatMetrics ?? []} candidates={deepDiveCandidates} resolveTarget={resolveDeepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} showAllBucketPatterns onClose={() => setDeepDiveOpen(false)} />}
 
       {/* Hotness Assist panel */}
       {assistOpen && (

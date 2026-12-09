@@ -2,24 +2,114 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { QueryExecutionClient } = require("@dynatrace-sdk/client-query");
 const { DEFAULT_HEAT_METRICS } = require("./constants.ts");
-const { buildEntityBreakdownQuery } = require("./queries.ts");
+const { buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, followTheRedDimensions, parseFrontendDimensionRecords, parseMetricDimensionRecords } = require("./queries.ts");
 const { summarizeDrillHistory } = require("./drillHistory.ts");
 const { buildDqlDrilldownQuery, parseDqlDrilldownRecords, isMobileSessionDrilldown, getMobileErrorDrilldownFrontend, buildMobileErrorDetailQuery, mobileSessionHistoryWindow, buildMobileSessionDetailQuery, parseMobileSessionHistory, buildDqlDetailQuery, parseDqlHistory, resolveDqlTimeframeEnd, dqlHistoryChunks, aggregateDqlDimensions } = require("./queries.ts");
 
 test("service breakdown accepts the saved entityName dimension and returns the raw entity ID", () => {
   const query = buildEntityBreakdownQuery("dt.service.request.response_time", "dt.entity.service", "now()-2h", "now()", 0.000001, "entityName(dt.entity.service)");
   assert.match(query, /by:\{dt\.entity\.service\}/);
-  assert.match(query, /entityId=toString\(dt\.entity\.service\), displayName=coalesce\(entityName\(dt\.entity\.service\)/);
+  assert.match(query, /entityId=toString\(dt\.entity\.service\), dimensionValue=toString\(dt\.entity\.service\), displayName=coalesce\(entityName\(dt\.entity\.service\)/);
   assert.match(query, /avg=val \* 0\.000001/);
 });
 
-test("service breakdown supports multiple fields and uses total requests for error rates", () => {
-  const query = buildEntityBreakdownQuery("dt.service.request.failure_rate", "dt.entity.service", "now()-2h", "now()", 1, "dt.entity.service, endpoint.name");
-  assert.match(query, /by:\{dt\.entity\.service, endpoint\.name\}/);
-  assert.match(query, /displayName=concat\(.*" \/ ".*toString\(endpoint\.name\)/);
+test("service breakdown groups each configured field independently and uses total requests for error rates", () => {
+  const dimensions = followTheRedDimensions("entityName(dt.entity.service), endpoint.name", ["dt.entity.service"]);
+  assert.deepEqual(dimensions, ["dt.entity.service", "endpoint.name"]);
+  const queries = dimensions.map(field => buildEntityBreakdownQuery("dt.service.request.failure_rate", "dt.entity.service", "now()-2h", "now()", 1, field));
+  assert.match(queries[0], /by:\{dt\.entity\.service\}/);
+  assert.match(queries[1], /by:\{endpoint\.name\}/);
+  assert.match(queries[1], /entityId="", dimensionValue=toString\(endpoint\.name\)/);
+  const query = queries[0];
   assert.match(query, /requests=sum\(dt\.service\.request\.count, scalar:true\)/);
   assert.match(query, /if\(requests > 0, failures \* 100\.0 \/ requests\)/);
+  assert.throws(() => buildEntityBreakdownQuery("dt.service.request.count", "dt.entity.service", "now()-2h", "now()", 1, "dt.entity.service, endpoint.name"), /one dimension/);
   assert.throws(() => buildEntityBreakdownQuery("dt.service.request.count", "dt.entity.service", "now()-2h", "now()", 1, "entityName(dt.entity.service).handler"), /must be metric field names/);
+});
+
+test("frontend app and cleaned page breakdowns and history use the selected dimension independently", () => {
+  const app = buildFrontendBreakdownQuery("dt.frontend.user_action.duration", "Duration", "frontend.name", "a", "b");
+  const page = buildFrontendBreakdownQuery("dt.frontend.user_action.duration", "Duration", "page.name", "a", "b");
+  assert.match(app, /by:\{displayName=toString\(frontend\.name\)\}/);
+  assert.match(app, /frontendCount == 1 and missingFrontend == 0/);
+  assert.doesNotMatch(app, /isNotNull\(page\.name\)|sub=|displayName=page\.name/);
+  assert.match(page, /by:\{displayName=toString\(arrayElement\(splitString/);
+  assert.match(page, /entityId=""/);
+  assert.doesNotMatch(page, /by:\{displayName=frontend\.name|isNotNull\(frontend\.name\)/);
+  const name = '/page"\\test';
+  const history = buildFrontendHistoryQuery("dt.frontend.user_action.duration", "Duration", "page.name", name, "a", "b", "5m");
+  assert.ok(history.includes(`== ${JSON.stringify(name)}`));
+  assert.match(history, /isNotNull\(page\.name\)/);
+  assert.doesNotMatch(history, /frontend\.name ==/);
+  assert.match(history, /value\[\] \/ 10000000/);
+  const rate = buildFrontendHistoryQuery("dt.rum.error.count", "Error Rate", "frontend.name", "My app", "a", "b", "5m");
+  assert.match(rate, /errors\[\] \* 100\.0 \/ sessions\[\]/);
+  assert.throws(() => buildFrontendBreakdownQuery("x", "x", "frontend.name, page.name", "a", "b"), /one validated dimension/);
+  assert.throws(() => buildFrontendHistoryQuery("dt.frontend.unknown", "Unknown", "frontend.name", "App", "a", "b", "5m"), /not supported/);
+});
+
+test("metric dimension charts scope and aggregate the configured field within the selected row", () => {
+  const metric = { label: "CPU", metricKey: "dt.host.cpu.usage", aggregation: "avg", displayUnit: "pct" };
+  const query = buildMetricDimensionQuery(metric, "dt.entity.host", 'HOST-"one', "host.os", "now()-2h", "now()", 1);
+  assert.match(query, /timeseries value=avg\(dt\.host\.cpu\.usage, scalar:true\)/);
+  assert.match(query, /by:\{dt\.entity\.host, host\.os\}/);
+  assert.ok(query.includes(`toString(dt.entity.host) == ${JSON.stringify('HOST-"one')}`));
+  assert.match(query, /fields name=toString\(host\.os\), value/);
+  const same = buildMetricDimensionQuery(metric, "host.os", "Linux", "host.os", "a", "b", 1);
+  assert.match(same, /by:\{host\.os\}/);
+  const sum = { label: "Count", metricKey: "custom.event-count", aggregation: "sum" };
+  assert.match(buildMetricDimensionQuery(sum, "host.os", "Linux", "region", "a", "b", 1), /sum\(`custom\.event-count`, scalar:true\)/);
+  assert.throws(() => buildMetricDimensionQuery(metric, "dt.entity.host", "x", "host.os | limit 1", "a", "b", 1), /field names/);
+  assert.throws(() => buildMetricDimensionQuery({ ...sum, metricKey: "bad) | fetch logs" }, "host.os", "Linux", "region", "a", "b", 1), /metric key/);
+});
+
+test("ratio chart uses metric numerator and denominator and rejects invalid data", () => {
+  const metric = { label: "Rate", metricKey: "dt.service.request.failure_count", denominatorKey: "dt.service.request.count", aggregation: "sum", type: "ratio" };
+  const query = buildMetricDimensionQuery(metric, "dt.entity.service", "SERVICE-A", "endpoint.name", "a", "b", 1);
+  assert.match(query, /numerator=sum\(dt\.service\.request\.failure_count, scalar:true\), denominator=sum\(dt\.service\.request\.count, scalar:true\)/);
+  assert.match(query, /if\(denominator > 0, numerator \* 100\.0 \/ denominator\)/);
+  assert.throws(() => buildMetricDimensionQuery({ ...metric, denominatorKey: undefined }, "dt.entity.service", "x", "endpoint.name", "a", "b", 1), /denominator/);
+  assert.deepEqual(parseMetricDimensionRecords([{ name: "One", value: -2 }], false), [{ name: "One", value: -2 }]);
+  assert.throws(() => parseMetricDimensionRecords([{ name: "One", value: -2 }], true), /Negative/);
+  assert.throws(() => parseMetricDimensionRecords([{ name: "One", value: null }], false), /invalid/);
+  assert.deepEqual(parseMetricDimensionRecords([{ name: "One", value: "12" }], true), [{ name: "One", value: 12 }]);
+});
+
+test("frontend dimensions accept Grail long strings and reject invalid counts and values", () => {
+  assert.deepEqual(parseFrontendDimensionRecords([{ name: "US", count: "1944", avgVal: 20.8 }], "ms"), [{ name: "US", value: 1944, avg: 20.8, unit: "ms" }]);
+  for (const count of [null, "", "garbage", "-1", "1.5", "9007199254740992"]) {
+    assert.throws(() => parseFrontendDimensionRecords([{ name: "US", count }]), /Invalid/);
+  }
+  assert.throws(() => parseFrontendDimensionRecords([{ name: "US", count: "1", avgVal: "NaN" }]), /Invalid/);
+});
+
+test("frontend chart defaults populate existing metrics while preserving user choices", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const defaults = resolvePersonaHeatMetrics("digital");
+  assert.ok(defaults.every(metric => metric.drilldownDimensionFirstField === "geo.country.iso_code" && metric.drilldownDimensionSecondField === "browser.name"));
+  const [original] = defaults;
+  const saved = { ...original, drilldownDimensionFirstField: "geo.city.name", drilldownDimensionFirstLabel: "City", drilldownDimensionSecondField: "", drilldownDimensionSecondLabel: "" };
+  const [custom] = resolvePersonaHeatMetrics("digital", [saved]);
+  assert.equal(custom.drilldownDimensionFirstField, "geo.city.name");
+  assert.equal(custom.drilldownDimensionFirstLabel, "City");
+  assert.equal(custom.drilldownDimensionSecondField, "");
+  assert.equal(custom.drilldownDimensionSecondLabel, "");
+  const [legacy] = resolvePersonaHeatMetrics("digital", [{ ...original, drilldownDimensionFirstField: undefined, drilldownDimensionFirstLabel: undefined }]);
+  assert.equal(legacy.drilldownDimensionFirstField, "geo.country.iso_code");
+  assert.equal(legacy.drilldownDimensionFirstLabel, "Country");
+});
+
+test("known service and host metrics receive their chart defaults without altering custom DQL", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const service = resolvePersonaHeatMetrics("developer").filter(metric => metric.metricKey.startsWith("dt.service.request."));
+  assert.ok(service.every(metric => metric.drilldownDimensionFirstField === "endpoint.name" && metric.drilldownDimensionSecondField === "http.request.method"));
+  const hosts = resolvePersonaHeatMetrics("platform").filter(metric => metric.type !== "dql" && metric.metricKey.startsWith("dt.host."));
+  assert.ok(hosts.every(metric => metric.drilldownDimensionFirstField === "host.name" && metric.drilldownDimensionSecondField === "dt.host_group.id"));
+  const customDql = resolvePersonaHeatMetrics("devops").find(metric => metric.type === "dql" && metric.metricKey === "dt.host.cpu.usage");
+  assert.equal(customDql.drilldownDimensionFirstField, undefined);
+  const [custom] = resolvePersonaHeatMetrics("developer", [{ ...service[0], drilldownDimensionFirstField: "http.response.status_code", drilldownDimensionFirstLabel: "Status" }]);
+  assert.equal(custom.drilldownDimensionFirstField, "http.response.status_code");
+  assert.equal(custom.drilldownDimensionFirstLabel, "Status");
 });
 
 test("anomaly review uses prior buckets only and does not score a flat baseline", () => {

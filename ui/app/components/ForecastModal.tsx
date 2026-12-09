@@ -1,6 +1,7 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import { escapeHtml } from "./escapeHtml";
+import { prepareForecastHistory } from "./forecastHistory";
 
 // ─── Linear regression forecast ───
 export function linearForecast(data: number[], forecastBuckets: number): number[] {
@@ -340,6 +341,7 @@ export type ForecastMethod = "linear" | "holt-winters" | "triple-exp" | "prophet
 const ANALYZE_OPTIONS = [7, 14, 30, 60, 90];
 const DATAPOINT_OPTIONS = [15, 30, 60, 720, 1440];
 const FORECAST_OPTIONS = [7, 14, 30];
+const BUCKET_OFFSET_OPTIONS = [0, 1, 2, 3, 4, 5];
 const DEFAULT_ANALYZE_DAYS = 30;
 const DEFAULT_DATAPOINTS = 15;
 const DEFAULT_FORECAST_DAYS = 7;
@@ -437,15 +439,17 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
   const [pendingAnalyzeDays, setPendingAnalyzeDays] = useState(DEFAULT_ANALYZE_DAYS);
   const [pendingDatapoints, setPendingDatapoints] = useState(DEFAULT_DATAPOINTS);
   const [pendingForecastDays, setPendingForecastDays] = useState(DEFAULT_FORECAST_DAYS);
+  const [pendingBucketOffset, setPendingBucketOffset] = useState(0);
   const [appliedAnalyzeDays, setAppliedAnalyzeDays] = useState(DEFAULT_ANALYZE_DAYS);
   const [appliedDatapoints, setAppliedDatapoints] = useState(DEFAULT_DATAPOINTS);
   const [appliedForecastDays, setAppliedForecastDays] = useState(DEFAULT_FORECAST_DAYS);
+  const [appliedBucketOffset, setAppliedBucketOffset] = useState(0);
   const [activeSparkline, setActiveSparkline] = useState<number[]>(sparkline);
   const [historyWindow, setHistoryWindow] = useState<{ startMs: number; endMs: number } | null>(null);
   const [isRequerying, setIsRequerying] = useState(false);
   const [requeryError, setRequeryError] = useState<string | null>(null);
 
-  const isDirty = pendingAnalyzeDays !== appliedAnalyzeDays || pendingDatapoints !== appliedDatapoints || pendingForecastDays !== appliedForecastDays;
+  const isDirty = pendingAnalyzeDays !== appliedAnalyzeDays || pendingDatapoints !== appliedDatapoints || pendingForecastDays !== appliedForecastDays || pendingBucketOffset !== appliedBucketOffset;
 
   useEffect(() => {
     setIsRequerying(true);
@@ -482,17 +486,20 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
     setAppliedAnalyzeDays(pendingAnalyzeDays);
     setAppliedDatapoints(pendingDatapoints);
     setAppliedForecastDays(pendingForecastDays);
-  }, [pendingAnalyzeDays, pendingDatapoints, pendingForecastDays, appliedAnalyzeDays, appliedDatapoints, getRequeryData]);
+    setAppliedBucketOffset(pendingBucketOffset);
+    setHoverIdx(null);
+  }, [pendingAnalyzeDays, pendingDatapoints, pendingForecastDays, pendingBucketOffset, appliedAnalyzeDays, appliedDatapoints, getRequeryData]);
 
-  const historicalData = useMemo(() => activeSparkline.filter((v) => v != null && isFinite(v)), [activeSparkline]);
   const activeToMs = historyWindow?.endMs ?? Date.now();
   const activeFromMs = historyWindow?.startMs ?? activeToMs - appliedAnalyzeDays * 24 * 3600 * 1000;
+  const duration = activeToMs - activeFromMs;
+  const { history: historicalData, bucketMs, excludedPoints, forecastBuckets } = useMemo(
+    () => prepareForecastHistory(activeSparkline, appliedBucketOffset, duration, appliedForecastDays * 24 * 3600 * 1000, appliedDatapoints * 60000),
+    [activeSparkline, appliedBucketOffset, duration, appliedForecastDays, appliedDatapoints],
+  );
 
   const forecastData = useMemo(() => {
     if (historicalData.length < 2) return [];
-    const duration = activeToMs - activeFromMs;
-    const bucketMs = duration / historicalData.length;
-    const forecastBuckets = Math.max(2, Math.round(appliedForecastDays * 24 * 3600 * 1000 / bucketMs));
     switch (method) {
       case "linear": return linearForecast(historicalData, forecastBuckets);
       case "holt-winters": return holtWintersForecast(historicalData, forecastBuckets);
@@ -502,7 +509,7 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
       case "sarima": return sarimaForecast(historicalData, forecastBuckets);
       default: return holtWintersForecast(historicalData, forecastBuckets);
     }
-  }, [historicalData, method, appliedAnalyzeDays, appliedForecastDays, activeFromMs, activeToMs]);
+  }, [historicalData, method, forecastBuckets]);
 
   const confidence = useMemo(() => confidenceBand(historicalData, forecastData), [historicalData, forecastData]);
 
@@ -531,8 +538,6 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
   const yRange = yMax - yMin || 1;
   const xScale = (i: number) => MARGIN.left + (totalPoints > 1 ? (i / (totalPoints - 1)) * plotW : 0);
   const yScale = (v: number) => MARGIN.top + plotH - ((v - yMin) / yRange) * plotH;
-  const duration = activeToMs - activeFromMs;
-  const bucketMs = historicalData.length > 0 ? duration / historicalData.length : appliedDatapoints * 60000;
 
   const timeLabels = useMemo(() => {
     if (totalPoints < 2) return [];
@@ -569,7 +574,7 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
   const hoverValue = hoverIdx !== null ? (hoverIdx < historicalData.length ? historicalData[hoverIdx] : forecastData[hoverIdx - historicalData.length]) : null;
   const hoverTs = hoverIdx !== null ? activeFromMs + hoverIdx * bucketMs : null;
   const isForecastPoint = hoverIdx !== null && hoverIdx >= historicalData.length;
-  const nowX = historicalData.length > 0 && forecastData.length > 0 ? xScale(historicalData.length) : historicalData.length > 0 ? xScale(historicalData.length - 1) : null;
+  const nowX = historicalData.length > 0 && forecastData.length > 0 ? xScale(historicalData.length + excludedPoints) : historicalData.length > 0 ? xScale(historicalData.length - 1) : null;
 
   const exportForecastPdf = () => {
     const w = window.open("", "_blank");
@@ -579,12 +584,13 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
     const projectedVal = forecastData.length > 0 ? forecastData[forecastData.length - 1] : null;
     const rows = [
       { lbl: "Historical data points", val: String(historicalData.length) },
-      { lbl: "Current value", val: currentVal != null ? fmtV(currentVal) : "N/A" },
+      { lbl: appliedBucketOffset ? "Last included value" : "Current value", val: currentVal != null ? fmtV(currentVal) : "N/A" },
       { lbl: `${appliedForecastDays}-day projection`, val: projectedVal != null ? fmtV(projectedVal) : "N/A" },
       { lbl: "Forecast confidence", val: confidenceScore != null ? `${confidenceScore}%` : "N/A" },
       { lbl: "Forecast method", val: method },
       { lbl: "Analysis period", val: `${appliedAnalyzeDays} days` },
       { lbl: "Data interval", val: datapointLabel(appliedDatapoints) },
+      { lbl: "Bucket offset", val: `${appliedBucketOffset} ${appliedBucketOffset === 1 ? "bucket" : "buckets"}` },
       { lbl: "Forecast horizon", val: `${appliedForecastDays} days` },
     ].map(r => `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #2a2e4a"><span style="color:#9ca3af">${r.lbl}</span><strong>${r.val}</strong></div>`).join("");
     const safeLabel = escapeHtml(label);
@@ -619,7 +625,7 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
             <PopupCloseButton onClick={onClose} style={{ background: "rgba(128,128,128,0.2)", color: "#fff", border: "1px solid rgba(128,128,128,0.3)", borderRadius: 6, padding: "6px 14px", fontSize: 13, cursor: "pointer", fontWeight: 600 }}>✕ Close</PopupCloseButton>
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14, padding: "8px 12px", background: "rgba(255,255,255,0.04)", borderRadius: 6, border: "1px solid rgba(128,128,128,0.12)" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, marginBottom: 14, padding: "8px 12px", background: "rgba(255,255,255,0.04)", borderRadius: 6, border: "1px solid rgba(128,128,128,0.12)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>Analyze</span>
             <FmSelect<number>
@@ -643,9 +649,19 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
               options={FORECAST_OPTIONS.map((d) => ({ value: d, label: `${d} days` }))}
             />
           </div>
+          <div style={{ width: 1, height: 20, background: "rgba(128,128,128,0.25)" }} />
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>Bucket offset</span>
+            <FmSelect<number>
+              value={pendingBucketOffset} onChange={setPendingBucketOffset}
+              options={BUCKET_OFFSET_OPTIONS.map((n) => ({ value: n, label: n === 0 ? "None" : `${n}` }))}
+            />
+          </div>
           {isDirty && <button onClick={handleApply} disabled={isRequerying} style={{ marginLeft: 4, background: isRequerying ? "rgba(69,137,255,0.3)" : "rgba(69,137,255,0.85)", color: "#fff", border: "1px solid rgba(69,137,255,0.6)", borderRadius: 6, padding: "5px 16px", fontSize: 12, cursor: isRequerying ? "not-allowed" : "pointer", fontWeight: 600 }}>{isRequerying ? "Loading…" : "Apply"}</button>}
           {requeryError && <span style={{ fontSize: 11, color: "#FF9040", marginLeft: 4 }}>{requeryError}</span>}
         </div>
+        {appliedBucketOffset > 0 && <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", marginBottom: 6 }}>The last {appliedBucketOffset} {appliedBucketOffset === 1 ? "bucket is" : "buckets are"} excluded from the forecast; the projection begins at the last included bucket.</div>}
+        {!isRequerying && historicalData.length < 2 && <div role="alert" style={{ fontSize: 12, color: "#FF9040", marginBottom: 6 }}>Not enough historical data to forecast. Reduce the bucket offset or choose a longer analysis period.</div>}
         <div style={{ position: "relative" }}>
           {isRequerying && <div style={{ position: "absolute", inset: 0, background: "rgba(20,24,46,0.7)", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, zIndex: 2 }}><span style={{ fontSize: 13, color: "rgba(255,255,255,0.7)" }}>Loading data…</span></div>}
           <svg width={W} height={H} style={{ display: "block", cursor: "crosshair" }} onMouseMove={handleMouseMove} onMouseLeave={() => setHoverIdx(null)}>

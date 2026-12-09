@@ -12,6 +12,7 @@ export interface PersonaDef {
   icon: string;
   description: string;
   tabSummary: string;
+  basePersonaId?: PersonaId;
 }
 
 export interface AppLink {
@@ -60,7 +61,7 @@ export type MetricDisplayUnit = "raw" | "ms" | "ns->ms" | "µs->ms" | "pct" | "c
 export interface DimensionConfig {
   /** Comma-separated list of dimension keys or display names */
   dimensions: string;
-  /** Optional description of this dimension split (e.g. "by Service and Status") */
+  /** Optional description of the configured dimensions */
   label?: string;
 }
 
@@ -77,6 +78,8 @@ export interface HeatMetricConfig {
   drilldownQuery?: string;
   drilldownHistoryQuery?: string;
   drilldownDimensionQuery?: string;
+  drilldownDimensionFirstField?: string;
+  drilldownDimensionSecondField?: string;
   drilldownDimensionFirstLabel?: string;
   drilldownDimensionSecondLabel?: string;
   drilldownLinkTemplate?: string;
@@ -100,13 +103,19 @@ export interface PersonaSettings {
 export interface GlobalSettings {
   defaultPersona: PersonaId;
   refreshIntervalMs: number;
+  healthScoreThresholds?: { yellowMin: number; greenMin: number };
   dtIntelligenceEnabled?: boolean;
+  deepDiveRiskZ?: number;
+  deepDiveLookbackBuckets?: number;
+  deepDiveAnalysisDepth?: "30d" | "14d" | "7d";
 }
 
 export interface SavedSettings {
   personas: Partial<Record<PersonaId, PersonaSettings>>;
   global: Partial<GlobalSettings>;
   customPersonas?: PersonaDef[];
+  personaLabels?: Partial<Record<PersonaId, string>>;
+  sharedPersonaSettings?: Partial<Record<PersonaId, PersonaSettings>>;
 }
 
 export interface HeatBucketMetric {

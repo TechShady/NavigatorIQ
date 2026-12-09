@@ -2,10 +2,10 @@ import { PopupWindow, PopupCloseButton, PopupStatusWindow } from "./PopupWindow"
 import React, { useEffect, useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import { queryExecutionClient } from "@dynatrace-sdk/client-query";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { HeatMetricConfig } from "../types";
-import { buildEntityBreakdownQuery, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeMetricFmt, parseDqlDrilldownRecords } from "../queries";
+import { buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeMetricFmt, parseDqlDrilldownRecords, parseFrontendDimensionRecords, parseMetricDimensionRecords } from "../queries";
+import { FRONTEND_CHART_DIMENSIONS } from "../constants";
 import { executeDetailQuery } from "./DqlDrillData";
 import { ForecastModal } from "./ForecastModal";
 import { KpiHeatmapPanel } from "./KpiHeatmapPanel";
@@ -15,6 +15,11 @@ import { MobileSessionDrillPanel } from "./MobileSessionDrillPanel";
 import type { MobileSessionDrill } from "./MobileSessionDrillPanel";
 import { DqlSharedPanel } from "./DqlSharedPanel";
 import { resolveFtrLink } from "../ftrLinks";
+import { DeepDivePanel } from "./DeepDivePanel";
+import type { DeepDiveCandidate } from "./DeepDivePanel";
+import { fetchDeepDiveSeries } from "./DeepDiveData";
+import type { DeepDiveTarget } from "./DeepDiveData";
+import { deepDiveScoreAt, parseDeepDiveChunk } from "../deepDiveAnalysis";
 
 // ─── Entity config ───────────────────────────────────────────────────────────
 
@@ -32,7 +37,7 @@ interface EntityConfig {
 
 const SORT = "healthIndicators%3Adescending";
 
-function detectEntityConfig(metricKey: string, metricLabel: string): EntityConfig | null {
+function detectEntityConfig(metricKey: string, metricLabel: string, dimensions?: string): EntityConfig | null {
   if (metricKey.startsWith("dt.service.")) {
     return {
       entityField: "dt.entity.service",
@@ -113,7 +118,12 @@ function detectEntityConfig(metricKey: string, metricLabel: string): EntityConfi
       appUrl: (e) => `${e}/ui/apps/dynatrace.kubernetes`,
     };
   }
-  return null;
+  return dimensions?.trim() ? {
+    entityField: "",
+    appLabel: "Dynatrace",
+    entityUrl: e => `${e}/ui`,
+    appUrl: e => `${e}/ui`,
+  } : null;
 }
 
 // ─── Query helpers ────────────────────────────────────────────────────────────
@@ -126,93 +136,16 @@ function doubleFrom(from: string): string {
   return `now()-${parseInt(m[1], 10) * 2}${m[2]}`;
 }
 
-// Strip session IDs (;jsessionid=...) and query params (?...) before summarize
-// so they aggregate cleanly. Pre-computed via fieldsAdd to avoid complex by: expressions.
-const CLEAN_SUB = `arrayElement(splitString(arrayElement(splitString(coalesce(page.name, ""), ";"), 0), "?"), 0)`;
-
 // ─── Query builder ────────────────────────────────────────────────────────────
 
-function buildExploreQuery(metricKey: string, metricLabel: string, cfg: EntityConfig, from: string, to: string, dimensionConfig?: { dimensions: string; label?: string }): string {
+function metricScale(metric: HeatMetricConfig | undefined, cfg: EntityConfig): number {
+  if (metric?.displayUnit) return metric.displayUnit === "ns->ms" ? 1e-6 : metric.displayUnit === "µs->ms" ? 1e-3 : metric.displayUnit === "cls" ? 0.0001 : 1;
+  return cfg.valueMultiplier ?? 1;
+}
+
+function buildExploreQuery(metricKey: string, metricLabel: string, cfg: EntityConfig, from: string, to: string, dimension: string, metric?: HeatMetricConfig): string {
   if (cfg.queryType === "frontend") {
-    const lbl = metricLabel.toLowerCase();
-    const isErrorRate = metricKey === "dt.rum.error.count" || (lbl.includes("error") && lbl.includes("rate"));
-    const isCount = (metricKey === "dt.frontend.error.count" || metricKey === "dt.rum.error.count") && !isErrorRate;
-    const fieldMap: Record<string, string> = {
-      "dt.frontend.web.page.largest_contentful_paint":  "web_vitals.largest_contentful_paint",
-      "dt.frontend.web.page.first_contentful_paint":    "web_vitals.first_contentful_paint",
-      "dt.frontend.web.page.interaction_to_next_paint": "web_vitals.interaction_to_next_paint",
-      "dt.frontend.web.navigation.time_to_first_byte":  "web_vitals.time_to_first_byte",
-      "dt.frontend.user_action.duration":               "duration",
-      "dt.frontend.web.page.cumulative_layout_shift":   "web_vitals.cumulative_layout_shift",
-      "dt.rum.useraction.largest_contentful_paint":     "web_vitals.largest_contentful_paint",
-      "dt.rum.useraction.time_to_first_byte":           "web_vitals.time_to_first_byte",
-      "dt.rum.useraction.interaction_to_next_paint":    "web_vitals.interaction_to_next_paint",
-      "dt.rum.useraction.duration":                     "duration",
-    };
-    const fieldExpr = fieldMap[metricKey] ?? "duration";
-    const errorFields = `coalesce(error.csp_violation_count, 0) + coalesce(error.exception_count, 0) + coalesce(error.http_4xx_count, 0) + coalesce(error.http_5xx_count, 0) + coalesce(error.http_other_count, 0)`;
-
-    const baseLines = [
-      `fetch user.events, from:${from}, to:${to}, samplingRatio: 1, scanLimitGBytes: 500`,
-      `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
-      `| filter isNotNull(page.name) and isNotNull(frontend.name)`,
-      `| fieldsAdd cleanSub = ${CLEAN_SUB}`,
-    ];
-    const tail = [
-      `| sort avg desc`,
-      `| limit 10`,
-      `| fieldsAdd entityId=coalesce(frontendEntityId, "")`,
-      `| fields entityId, displayName, sub, avg, sessions`,
-    ];
-
-    const lines: string[] = [...baseLines];
-    if (isErrorRate) {
-      lines.push(
-        `| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings`,
-        `| fieldsAdd __e = ${errorFields}`,
-        `| summarize errors=countIf(__e > 0), sessions=count(), frontendEntityId=takeAny(toString(dt.entity.browser_application)), by: {displayName=frontend.name, sub=cleanSub}`,
-        `| fieldsAdd avg = if(sessions > 0, errors * 100.0 / sessions)`,
-        `| filter isNotNull(avg) and avg > 0`,
-      );
-    } else if (isCount) {
-      lines.push(
-        `| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings`,
-        `| fieldsAdd __e = ${errorFields}`,
-        `| summarize avg=sum(__e), sessions=count(), frontendEntityId=takeAny(toString(dt.entity.browser_application)), by: {displayName=frontend.name, sub=cleanSub}`,
-        `| filter isNotNull(avg) and avg > 0`,
-      );
-    } else {
-      const isCls = fieldExpr === "web_vitals.cumulative_layout_shift";
-      if (isCls) {
-        lines.push(
-          `| filter isNotNull(${fieldExpr})`,
-          `| summarize avg=percentile(${fieldExpr}, 75), sessions=count(), frontendEntityId=takeAny(toString(dt.entity.browser_application)), by: {displayName=frontend.name, sub=cleanSub}`,
-          `| filter isNotNull(avg) and avg > 0`,
-        );
-      } else {
-        // LCP, TTFB, INP, FCP, Duration
-        const isDurationField = fieldExpr === "duration";
-        // toLong() returns nanoseconds for web_vitals (÷1000000 = ms);
-        // duration field has a 10× larger internal scale (÷10000000 = ms).
-        const divisor = isDurationField ? 10000000 : 1000000;
-        return [
-          `fetch user.events, from:${from}, to:${to}, samplingRatio: 1, scanLimitGBytes: 500`,
-          `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
-          `| filter isNotNull(frontend.name) and isNotNull(${fieldExpr})`,
-          ...(isDurationField ? [`| filter isNotNull(web_vitals.largest_contentful_paint) and isFalseOrNull(characteristics.has_page_summary)`] : []),
-          `| fieldsAdd cleanSub = ${CLEAN_SUB}`,
-          `| summarize avg=toLong(percentile(${fieldExpr}, 75)), sessions=count(), frontendEntityId=takeAny(toString(dt.smartscape.frontend)), by: {displayName=frontend.name, sub=cleanSub}`,
-          `| fieldsAdd avg = avg / ${divisor}`,
-          `| filter isNotNull(avg) and avg > 0`,
-          `| sort avg desc`,
-          `| limit 10`,
-          `| fieldsAdd entityId=coalesce(frontendEntityId, "")`,
-          `| fields entityId, displayName, sub, avg, sessions`,
-        ].join("\n");
-      }
-    }
-    lines.push(...tail);
-    return lines.join("\n");
+    return buildFrontendBreakdownQuery(metricKey, metricLabel, dimension, from, to);
   }
 
   if (cfg.queryType === "userevents") {
@@ -229,7 +162,7 @@ function buildExploreQuery(metricKey: string, metricLabel: string, cfg: EntityCo
     return lines.join("\n");
   }
 
-  return buildEntityBreakdownQuery(metricKey, cfg.entityField, from, to, cfg.valueMultiplier ?? 1, dimensionConfig?.dimensions);
+  return buildEntityBreakdownQuery(metricKey, cfg.entityField, from, to, metricScale(metric, cfg), dimension, metric);
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -318,100 +251,30 @@ function isHigherBetter(metricKey: string, metricLabel: string): boolean {
 
 function buildEntitySparklineQuery(
   metricKey: string,
-  metricLabel: string,
   cfg: EntityConfig,
-  entityId: string,
-  displayName: string,
-  sub: string | undefined,
+  row: EntityRow,
   analyzeDays: number,
   datapointMinutes: number,
+  metric?: HeatMetricConfig,
 ): { query: string; valueField: string; scale: number; isArray: boolean } {
   const fromStr = `now()-${analyzeDays}d`;
   const intervalStr = `${datapointMinutes}m`;
 
-  if (cfg.queryType === "frontend") {
-    const lbl = metricLabel.toLowerCase();
-    const isErrorRate = metricKey === "dt.rum.error.count" || (lbl.includes("error") && lbl.includes("rate"));
-    const isCount = (metricKey === "dt.frontend.error.count" || metricKey === "dt.rum.error.count") && !isErrorRate;
-    const fieldMap: Record<string, string> = {
-      "dt.frontend.web.page.largest_contentful_paint":  "web_vitals.largest_contentful_paint",
-      "dt.frontend.web.page.first_contentful_paint":    "web_vitals.first_contentful_paint",
-      "dt.frontend.web.page.interaction_to_next_paint": "web_vitals.interaction_to_next_paint",
-      "dt.frontend.web.navigation.time_to_first_byte":  "web_vitals.time_to_first_byte",
-      "dt.frontend.user_action.duration":               "duration",
-      "dt.frontend.web.page.cumulative_layout_shift":   "web_vitals.cumulative_layout_shift",
-      "dt.rum.useraction.largest_contentful_paint":     "web_vitals.largest_contentful_paint",
-      "dt.rum.useraction.time_to_first_byte":           "web_vitals.time_to_first_byte",
-      "dt.rum.useraction.interaction_to_next_paint":    "web_vitals.interaction_to_next_paint",
-      "dt.rum.useraction.duration":                     "duration",
-    };
-    const fieldExpr = fieldMap[metricKey] ?? "duration";
-    const isCls = fieldExpr === "web_vitals.cumulative_layout_shift";
-    const isDurationField = fieldExpr === "duration";
-    const divisor = isDurationField ? 10000000 : 1000000;
-    const safeDisplay = displayName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    const safeSub = sub ? sub.replace(/\\/g, "\\\\").replace(/"/g, '\\"') : null;
-
-    // Use summarize+bin instead of makeTimeseries — makeTimeseries rejects compound
-    // expressions like toLong(percentile(...))/divisor and countIf(...)/count() as aggregation args.
-    const errorFields = `coalesce(error.csp_violation_count, 0) + coalesce(error.exception_count, 0) + coalesce(error.http_4xx_count, 0) + coalesce(error.http_5xx_count, 0) + coalesce(error.http_other_count, 0)`;
-    const lines: string[] = [
-      `fetch user.events, from:${fromStr}, to:now(), samplingRatio:1, scanLimitGBytes:500`,
-      `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
-      `| filter isNotNull(frontend.name) and frontend.name == "${safeDisplay}"`,
-    ];
-    if (isErrorRate) {
-      lines.push(`| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings`);
-      lines.push(`| fieldsAdd __e = ${errorFields}`);
-      lines.push(`| summarize errors=countIf(__e > 0), total=count(), by:{timeBucket=bin(timestamp, ${intervalStr})}`);
-      lines.push(`| fieldsAdd avg = if(total > 0, errors * 100.0 / total, 0.0)`);
-    } else if (isCount) {
-      lines.push(`| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings`);
-      lines.push(`| fieldsAdd __e = ${errorFields}`);
-      lines.push(`| summarize avg=sum(__e), by:{timeBucket=bin(timestamp, ${intervalStr})}`);
-    } else {
-      // Use the pre-aggregated metric API for dense, consistent coverage.
-      // user.events LCP/Duration events are sparse in low-traffic demo environments (scan-limit
-      // and real-user-only population both contribute). The metric API covers real + synthetic
-      // traffic and has no scan issues over 30 days.
-      // Dynatrace frontend RUM metrics are stored in microseconds; × 0.001 converts to ms.
-      // CLS is dimensionless — no unit conversion.
-      const tsMetricMap: Record<string, string> = {
-        "dt.rum.useraction.duration":                  "dt.frontend.user_action.duration",
-        "dt.rum.useraction.largest_contentful_paint":  "dt.frontend.web.page.largest_contentful_paint",
-        "dt.rum.useraction.time_to_first_byte":        "dt.frontend.web.navigation.time_to_first_byte",
-        "dt.rum.useraction.interaction_to_next_paint": "dt.frontend.web.page.interaction_to_next_paint",
-      };
-      const tsKey = tsMetricMap[metricKey] ?? metricKey;
-      const tsScale = isCls ? 1 : 0.001;
-      return {
-        query: [
-          `timeseries val=percentile(${tsKey}, 75), from:${fromStr}, to:now(), interval:${intervalStr}, by:{dt.smartscape.frontend}`,
-          `| filter toString(dt.smartscape.frontend) == "${entityId}"`,
-          `| fields val`,
-        ].join("\n"),
-        valueField: "val",
-        scale: tsScale,
-        isArray: true,
-      };
-    }
-    lines.push(`| sort timeBucket asc`);
-    lines.push(`| fields avg`);
-    return { query: lines.join("\n"), valueField: "avg", scale: 1, isArray: false };
-  }
-
   // For timeseries metrics (services, hosts, k8s, etc.) — timeseries command returns val as an array
-  const scale = cfg.valueMultiplier ?? 1;
   const isServiceRate = metricKey === "dt.service.request.failure_rate";
+  const denominator = metric?.type === "ratio" ? metric.denominatorKey : undefined;
+  if (metric?.type === "ratio" && !denominator) throw new Error("A denominator metric is required for a ratio breakdown.");
+  const scale = isServiceRate || denominator ? 1 : metricScale(metric, cfg);
   const aggregation = isServiceRate
     ? "failures=sum(dt.service.request.failure_count, default:0), requests=sum(dt.service.request.count)"
-    : ["dt.service.request.count", "dt.service.request.failure_count"].includes(metricKey)
-      ? `val=sum(${metricKey})` : `val=avg(${metricKey})`;
+    : denominator && metric
+      ? `failures=${metric.aggregation}(${dimensionMetricKey(metric.metricKey)}), requests=${metric.aggregation}(${dimensionMetricKey(denominator)})`
+      : `val=${metric?.aggregation ?? (["dt.service.request.count", "dt.service.request.failure_count"].includes(metricKey) ? "sum" : "avg")}(${dimensionMetricKey(metricKey)})`;
   return {
     query: [
-      `timeseries ${aggregation}, from:${fromStr}, to:now(), interval:${intervalStr}, by:{${cfg.entityField}}`,
-      `| filter toString(${cfg.entityField}) == ${JSON.stringify(entityId)}`,
-      ...(isServiceRate ? ["| fieldsAdd val=if(requests[] > 0, failures[] * 100.0 / requests[])"] : []),
+      `timeseries ${aggregation}, from:${fromStr}, to:now(), interval:${intervalStr}, by:{${row.dimensionField}}`,
+      `| filter toString(${row.dimensionField}) == ${JSON.stringify(row.dimensionValue)}`,
+      ...(isServiceRate || denominator ? ["| fieldsAdd val=if(requests[] > 0, failures[] * 100.0 / requests[])"] : []),
       `| fields val`,
     ].join("\n"),
     valueField: "val",
@@ -426,11 +289,29 @@ async function fetchEntitySparkline(query: string, valueField: string, scale: nu
   if (isArray) {
     // timeseries command: single row, val is an array of bucket values
     const raw = records[0][valueField];
-    if (Array.isArray(raw)) return (raw as unknown[]).map(v => Number(v) * scale).filter(isFinite);
+    if (Array.isArray(raw)) return (raw as unknown[]).filter(v => v != null).map(v => Number(v) * scale).filter(isFinite);
     return [];
   }
   // summarize+bin: one row per bucket, each with a scalar value
   return records.map((r) => Number(r[valueField]) * scale).filter(isFinite);
+}
+
+async function fetchRowSparkline(metricKey: string, metricLabel: string, cfg: EntityConfig, row: EntityRow, days: number, minutes: number, metric?: HeatMetricConfig): Promise<number[]> {
+  if (cfg.queryType !== "frontend") {
+    const { query, valueField, scale, isArray } = buildEntitySparklineQuery(metricKey, cfg, row, days, minutes, metric);
+    return fetchEntitySparkline(query, valueField, scale, isArray);
+  }
+  const bucketMs = minutes * 60000;
+  const endMs = Math.floor(Date.now() / bucketMs) * bucketMs;
+  const count = Math.floor(days * 86400000 / bucketMs);
+  const chunks = dqlHistoryChunks(endMs - count * bucketMs, endMs, bucketMs);
+  const results = await Promise.all(chunks.map(async chunk => {
+    const from = JSON.stringify(new Date(chunk.startMs).toISOString());
+    const to = JSON.stringify(new Date(chunk.endMs).toISOString());
+    const query = buildFrontendHistoryQuery(metricKey, metricLabel, row.dimensionField, row.dimensionValue, from, to, `${minutes}m`);
+    return parseDeepDiveChunk(await executeDetailQuery(query, true), chunk.startMs, chunk.endMs, bucketMs);
+  }));
+  return results.flat().filter((value): value is number => value !== null);
 }
 
 // ─── Entity Diagnose Overlay ──────────────────────────────────────────────────
@@ -1134,6 +1015,8 @@ interface EntityRow {
   entityId: string;
   appEntityId?: string;
   displayName: string;
+  dimensionField: string;
+  dimensionValue: string;
   sub?: string;
   avgValue: number;
   prevValue?: number;
@@ -1150,6 +1033,62 @@ interface ExploreModalProps {
   onClose: () => void;
   dimensionConfig?: { dimensions: string; label?: string };
   drilldownLinkTemplate?: string;
+  heatMetrics?: HeatMetricConfig[];
+  bucketIndex?: number;
+  bucketMs?: number;
+  riskZ?: number;
+  lookback?: number;
+  analysisDays?: number;
+}
+
+export async function resolveDeepDiveTarget(candidate: DeepDiveCandidate, from: string, to: string, historyEnd: number, bucketMs: number): Promise<DeepDiveTarget | undefined> {
+  const metric = candidate.metric;
+  const custom = metric.type === "dql" || Boolean(metric.dqlQuery?.trim());
+  const cfg = detectEntityConfig(metric.metricKey, metric.label, metric.dimensionConfig?.dimensions);
+  let targets: DeepDiveTarget[];
+  if (custom) {
+    if (!metric.drilldownHistoryQuery?.trim() || !metric.dimensionConfig?.dimensions) return undefined;
+    const query = buildDqlDrilldownQuery(metric, from, to, `${bucketMs / 60000}m`);
+    if (!query) return undefined;
+    const rows = parseDqlDrilldownRecords(await executeDetailQuery(query.replace(/\|\s*limit\s+\d+/gi, "")));
+    if (!rows) throw new Error("Entity breakdown returned invalid rows.");
+    targets = rows.map(row => ({ label: row.displayName, row: row.displayName, dimensions: metric.dimensionConfig?.dimensions }));
+  } else {
+    if (!cfg) return undefined;
+    const key = metric.type === "ratio" && metric.metricKey === "dt.service.request.failure_count" && metric.denominatorKey === "dt.service.request.count"
+      ? "dt.service.request.failure_rate" : metric.metricKey;
+    const dimensions = followTheRedDimensions(metric.dimensionConfig?.dimensions, cfg.queryType === "frontend" ? ["frontend.name", "page.name"] : [cfg.entityField]);
+    const groups = await Promise.all(dimensions.map(async dimension => {
+      const query = buildExploreQuery(key, metric.label, cfg, from, to, dimension, metric);
+      const records = await executeDetailQuery(query.replace(/\|\s*limit\s+\d+/gi, ""));
+      return records.flatMap(record => {
+        const label = typeof record.displayName === "string" ? record.displayName : "";
+        const value = typeof record.dimensionValue === "string" ? record.dimensionValue : "";
+        const id = typeof record.entityId === "string" ? record.entityId : "";
+        return label && value ? [{ label: `${dimension}: ${label}`, entityId: id || undefined, entityField: cfg.entityField, dimensionField: dimension, dimensionValue: value, dimensionSource: cfg.entityField }] : [];
+      });
+    }));
+    targets = groups.flat();
+  }
+  if (!targets.length) return undefined;
+  const bucketStart = Date.parse(from.replace(/^"|"$/g, ""));
+  const currentIndex = Math.floor((bucketStart - (historyEnd - 30 * 86400000)) / bucketMs);
+  let next = 0;
+  const ranked: { target: DeepDiveTarget; score: number }[] = [];
+  async function worker() {
+    while (next < targets.length) {
+      const target = targets[next++];
+      const history = await fetchDeepDiveSeries([metric], target, historyEnd, bucketMs);
+      if (history.errors.length) throw new Error(`Entity ranking failed: ${history.errors.join(" ")}`);
+      const series = history.series[0];
+      if (!series || (!series.scope.startsWith("Entity:") && !series.scope.startsWith("Dimension:") && !series.scope.startsWith("Configured row:"))) continue;
+      const score = deepDiveScoreAt(series, currentIndex);
+      if (score !== null) ranked.push({ target, score });
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
+  ranked.sort((a, b) => b.score - a.score);
+  return ranked[0]?.target;
 }
 
 function FtrLinkButton({ template, row }: { template: string; row: string }) {
@@ -1163,9 +1102,10 @@ function FtrLinkButton({ template, row }: { template: string; row: string }) {
   >Open in Dynatrace</button>;
 }
 
-export function DqlExploreModal({ query, metric, from, to, onClose }: { query: string; metric: HeatMetricConfig; from: string; to: string; onClose: () => void }) {
+export function DqlExploreModal({ query, metric, from, to, onClose, heatMetrics = [metric], bucketIndex = 0, bucketMs = 300000, riskZ = 1.5, lookback = 3, analysisDays }: { query: string; metric: HeatMetricConfig; from: string; to: string; onClose: () => void; heatMetrics?: HeatMetricConfig[]; bucketIndex?: number; bucketMs?: number; riskZ?: number; lookback?: number; analysisDays?: number }) {
   const result = useDql<Record<string, unknown>>({ query });
   const [activeDrill, setActiveDrill] = useState<{ type: MobileSessionDrill; frontend: string; label: string; errorType?: string | null } | null>(null);
+  const [deepDiveTarget, setDeepDiveTarget] = useState<DeepDiveTarget | null>(null);
   const records = result.data?.records;
   const rows = records ? parseDqlDrilldownRecords(records) : undefined;
   const mobileSession = isMobileSessionDrilldown(metric);
@@ -1222,6 +1162,8 @@ export function DqlExploreModal({ query, metric, from, to, onClose }: { query: s
                   {canDrill && drills.map(drill => <button key={drill.type} onClick={() => setActiveDrill({ type: drill.type, frontend: errorRow ? row.frontend! : row.displayName, label: row.displayName, errorType: errorRow ? row.errorType : undefined })}
                     style={{ background: `rgba(${drill.rgb},${drill.opacity})`, border: `1px solid rgba(${drill.rgb},${drill.type === "forecast" || drill.type === "diagnose" ? "0.3" : "0.25"})`, borderRadius: 5, color: drill.color, fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
                   >{drill.label}</button>)}
+                  {canDrill && <button onClick={() => setDeepDiveTarget({ label: row.displayName, row: errorRow ? row.frontend : row.displayName, dimensions: metric.dimensionConfig?.dimensions })}
+                    style={{ background: "rgba(69,137,255,0.12)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#7ab4ff", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}>Deep Dive</button>}
                 </div>}
               </div>
             );
@@ -1235,13 +1177,16 @@ export function DqlExploreModal({ query, metric, from, to, onClose }: { query: s
     {activeDrill && (activeDrill.type === "forecast" || activeDrill.type === "heatmap" || activeDrill.type === "dimension"
       ? <DqlSharedPanel key={`${activeDrill.type}:${activeDrill.label}`} type={activeDrill.type} label={activeDrill.label} context={{ metric, row: activeDrill.frontend, mobileSession, errorFrontend, errorType: activeDrill.errorType, from, to }} onClose={() => setActiveDrill(null)} />
       : <MobileSessionDrillPanel key={`${activeDrill.type}:${activeDrill.label}`} type={activeDrill.type} frontend={activeDrill.frontend} errorType={activeDrill.errorType} from={from} to={to} context={{ metric, row: activeDrill.frontend, mobileSession, errorFrontend, errorType: activeDrill.errorType, from, to }} onClose={() => setActiveDrill(null)} />)}
+    {deepDiveTarget && <DeepDivePanel metrics={heatMetrics} candidates={[{ metric, bucketIndex, score: 0 }]} target={deepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} analysisDays={analysisDays} onClose={() => setDeepDiveTarget(null)} />}
   </>;
 }
 
-export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimensionConfig, drilldownLinkTemplate }: ExploreModalProps) {
-  const [rows, setRows] = useState<EntityRow[] | null>(null);
+export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimensionConfig, drilldownLinkTemplate, heatMetrics = [], bucketIndex = 0, bucketMs = 300000, riskZ = 1.5, lookback = 3, analysisDays }: ExploreModalProps) {
+  const [sections, setSections] = useState<{ dimension: string; rows: EntityRow[]; error?: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const cfg = detectEntityConfig(metricKey, metricLabel);
+  const [deepDiveTarget, setDeepDiveTarget] = useState<DeepDiveTarget | null>(null);
+  const cfg = detectEntityConfig(metricKey, metricLabel, dimensionConfig?.dimensions);
+  const selectedMetric = heatMetrics.find(item => item.label === metricLabel);
 
   // ── Chip modals ────────────────────────────────────────────────────────────
   type ChipModal = { type: "forecast" | "diagnose" | "cost" | "baseline" | "heatmap" | "dimension" | "impact" | "anomaly"; row: EntityRow };
@@ -1257,12 +1202,12 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
   function openChip(type: "forecast" | "diagnose" | "cost" | "baseline" | "heatmap" | "dimension" | "impact" | "anomaly", row: EntityRow) {
     if (!cfg) return;
     setActiveChip({ type, row });
+    if (type === "dimension" || type === "heatmap") return;
     setEntitySparkline(null);
     setSparklineError(null);
     setSparklineLoading(true);
-    const { query, valueField, scale, isArray } = buildEntitySparklineQuery(metricKey, metricLabel, cfg, row.entityId, row.displayName, row.sub, 30, 15);
-    fetchEntitySparkline(query, valueField, scale, isArray)
-      .then((data) => { setEntitySparkline(data); })
+    fetchRowSparkline(metricKey, metricLabel, cfg, row, 30, 15, selectedMetric)
+      .then((data) => { if (data.length) setEntitySparkline(data); else setSparklineError("No history is available for this dimension."); })
       .catch((e) => { setSparklineError(String(e)); })
       .finally(() => setSparklineLoading(false));
   }
@@ -1270,24 +1215,37 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
   function makeGetRequeryData(row: EntityRow) {
     return async (analyzeDays: number, datapointMinutes: number): Promise<number[]> => {
       if (!cfg) return [];
-      const { query, valueField, scale, isArray } = buildEntitySparklineQuery(metricKey, metricLabel, cfg, row.entityId, row.displayName, row.sub, analyzeDays, datapointMinutes);
-      return fetchEntitySparkline(query, valueField, scale, isArray);
+      return fetchRowSparkline(metricKey, metricLabel, cfg, row, analyzeDays, datapointMinutes, selectedMetric);
     };
   }
 
   function makeGetHeatmapData(row: EntityRow) {
     return async (days: number): Promise<{ values: number[]; bucketMs: number; unit?: string }> => {
       if (!cfg) return { values: [], bucketMs: 3600000 };
-      const { query, valueField, scale, isArray } = buildEntitySparklineQuery(metricKey, metricLabel, cfg, row.entityId, row.displayName, row.sub, days, 60);
-      const values = await fetchEntitySparkline(query, valueField, scale, isArray);
+      const values = await fetchRowSparkline(metricKey, metricLabel, cfg, row, days, 60, selectedMetric);
       const unit = cfg.valueUnit;
       return { values, bucketMs: 3600000, unit };
     };
   }
 
   function makeDimensionFetchers(row: EntityRow) {
-    if (!cfg || cfg.queryType !== "frontend") return { fetchGeo: undefined, fetchBrowser: undefined };
-    const safeDisplay = row.displayName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    if (!cfg) throw new Error("Metric dimensions are unavailable.");
+    const firstField = selectedMetric?.drilldownDimensionFirstField?.trim() || (cfg.queryType === "frontend" ? FRONTEND_CHART_DIMENSIONS.firstField : "");
+    const secondField = selectedMetric?.drilldownDimensionSecondField?.trim() || (cfg.queryType === "frontend" ? FRONTEND_CHART_DIMENSIONS.secondField : "");
+    const frontend = cfg.queryType === "frontend";
+    const fallbackMetric: HeatMetricConfig = metricKey === "dt.service.request.failure_rate"
+      ? { label: metricLabel, metricKey: "dt.service.request.failure_count", denominatorKey: "dt.service.request.count", aggregation: "sum", type: "ratio" }
+      : { label: metricLabel, metricKey, aggregation: ["dt.service.request.count", "dt.service.request.failure_count"].includes(metricKey) ? "sum" : "avg" };
+    const metric = selectedMetric ?? fallbackMetric;
+    const additive = metric.type !== "ratio" && metric.aggregation === "sum";
+    if (!frontend) {
+      const fetch = async (field: string): Promise<DimSlice[]> => {
+        if (!field) throw new Error("Configure both Dimension popup chart fields in metric settings.");
+        const query = buildMetricDimensionQuery(metric, row.dimensionField, row.dimensionValue, field, from, to, metricScale(metric, cfg));
+        return parseMetricDimensionRecords(await executeDetailQuery(query, true), additive);
+      };
+      return { fetchGeo: () => fetch(firstField), fetchBrowser: () => fetch(secondField), firstField, secondField, additive };
+    }
     const lbl = metricLabel.toUpperCase();
     const vitalMap: Array<[RegExp, string, number]> = [
       [/\bLCP\b|LARGEST.CONTENTFUL/, "web_vitals.largest_contentful_paint", 1e6],
@@ -1309,38 +1267,20 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
       const aggFn = isNaN(p) ? `avg(${conv}(${field}))` : `percentile(${conv}(${field}), ${p})`;
       return divisor !== 1 ? `${aggFn} / ${divisor}` : aggFn;
     };
-    const baseFilter = `fetch user.events, from: now()-7d\n| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)\n| filter isNotNull(frontend.name) and frontend.name == "${safeDisplay}"`;
-    const fetchGeo = async (pct: string): Promise<DimSlice[]> => {
-      try {
+    const baseFilter = `fetch user.events, from: now()-7d\n| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)\n| filter isNotNull(${row.dimensionField}) and toString(${frontendDimensionExpression(row.dimensionField)}) == ${JSON.stringify(row.dimensionValue)}`;
+    const fetch = async (pct: string, field: string, limit: number): Promise<DimSlice[]> => {
+        const expression = frontendDimensionExpression(field);
         const metricExpr = vitalField ? `, avgVal = ${buildExpr(pct, vitalField, vitalDivisor)}` : isDuration ? `, avgVal = ${buildExpr(pct, "duration", 10000000, true)}` : "";
         let q: string;
         if (isErrorRate) {
-          q = `${baseFilter}\n| filter isNotNull(geo.country.name)\n| summarize count = count(), errors = countIf(characteristics.has_error == true), by: {country = geo.country.name}\n| fieldsAdd avgVal = if(count > 0, toDouble(errors) / toDouble(count) * 100.0, else: 0.0)\n| sort count desc\n| limit 8`;
+          q = `${baseFilter}\n| filter isNotNull(${field})\n| summarize count = count(), errors = countIf(characteristics.has_error == true), by: {name = toString(${expression})}\n| fieldsAdd avgVal = if(count > 0, toDouble(errors) / toDouble(count) * 100.0, else: 0.0)\n| sort count desc\n| limit ${limit}`;
         } else {
-          q = `${baseFilter}\n| filter isNotNull(geo.country.name)\n${vitalFilter ? vitalFilter + "\n" : ""}| summarize count = count()${metricExpr}, by: {country = geo.country.name}\n| sort count desc\n| limit 8`;
+          q = `${baseFilter}\n| filter isNotNull(${field})\n${vitalFilter ? vitalFilter + "\n" : ""}| summarize count = count()${metricExpr}, by: {name = toString(${expression})}\n| sort count desc\n| limit ${limit}`;
         }
-        const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 15000 } });
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const recs: any[] = (res.result as any)?.records ?? [];
-        return recs.map(r => ({ name: String(r.country ?? "Unknown"), value: Number(r.count ?? 0), avg: r.avgVal != null ? Number(r.avgVal) : undefined, unit }));
-      } catch { return []; }
+        const recs = await executeDetailQuery(q);
+        return parseFrontendDimensionRecords(recs, unit);
     };
-    const fetchBrowser = async (pct: string): Promise<DimSlice[]> => {
-      try {
-        const metricExpr = vitalField ? `, avgVal = ${buildExpr(pct, vitalField, vitalDivisor)}` : isDuration ? `, avgVal = ${buildExpr(pct, "duration", 10000000, true)}` : "";
-        let q: string;
-        if (isErrorRate) {
-          q = `${baseFilter}\n| filter isNotNull(browser.name)\n| summarize count = count(), errors = countIf(characteristics.has_error == true), by: {browser = browser.name}\n| fieldsAdd avgVal = if(count > 0, toDouble(errors) / toDouble(count) * 100.0, else: 0.0)\n| sort count desc\n| limit 6`;
-        } else {
-          q = `${baseFilter}\n| filter isNotNull(browser.name)\n${vitalFilter ? vitalFilter + "\n" : ""}| summarize count = count()${metricExpr}, by: {browser = browser.name}\n| sort count desc\n| limit 6`;
-        }
-        const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 15000 } });
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const recs: any[] = (res.result as any)?.records ?? [];
-        return recs.map(r => ({ name: String(r.browser ?? "Unknown"), value: Number(r.count ?? 0), avg: r.avgVal != null ? Number(r.avgVal) : undefined, unit }));
-      } catch { return []; }
-    };
-    return { fetchGeo, fetchBrowser };
+    return { fetchGeo: (pct: string) => fetch(pct, firstField, 8), fetchBrowser: (pct: string) => fetch(pct, secondField, 6), firstField, secondField, additive: true };
   }
 
   const onHeatmapDragStart = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1356,44 +1296,46 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
 
   useEffect(() => {
     if (!cfg) return;
-    setRows(null);
+    setSections(null);
     setError(null);
 
     let active = true;
     async function loadRows(config: EntityConfig) {
-        const currQ = buildExploreQuery(metricKey, metricLabel, config, from, to, dimensionConfig);
-        const prevFrom = doubleFrom(from);
-        const prevQ = prevFrom !== from ? buildExploreQuery(metricKey, metricLabel, config, prevFrom, from, dimensionConfig) : null;
-        const [currRecords, prevRecords] = await Promise.all([
-          executeDetailQuery(currQ),
-          prevQ ? executeDetailQuery(prevQ) : Promise.resolve([]),
-        ]);
-
-        const rowKey = (rec: Record<string, unknown>) => JSON.stringify([rec["entityId"] || rec["displayName"], rec["displayName"], rec["sub"]]);
-        const prevMap = new Map<string, number>();
-        prevRecords.forEach((rec) => {
-          prevMap.set(rowKey(rec), Number(rec["avg"] ?? rec["avgValue"]));
-        });
-
-        const parsed: EntityRow[] = currRecords.map((rec) => {
-          const key = rowKey(rec);
-          return {
-            entityId: String(rec["entityId"] ?? rec[config.entityField] ?? ""),
-            appEntityId: rec["appEntityId"] ? String(rec["appEntityId"]) : undefined,
-            displayName: String(rec["displayName"] ?? rec["entityId"] ?? "Unknown"),
-            sub: rec["sub"] ? String(rec["sub"]) : undefined,
-            avgValue: Number(rec["avg"] ?? rec["avgValue"] ?? 0),
-            prevValue: prevMap.has(key) ? prevMap.get(key)! : undefined,
-            sessions: rec["sessions"] != null ? Number(rec["sessions"]) : undefined,
-          };
-        }).filter((r) => r.entityId || r.displayName !== "Unknown");
-
-        if (active) setRows(parsed);
+        const dimensions = followTheRedDimensions(dimensionConfig?.dimensions, config.queryType === "frontend" ? ["frontend.name", "page.name"] : [config.entityField]);
+        const loaded = await Promise.all(dimensions.map(async dimension => {
+          try {
+            const currQ = buildExploreQuery(metricKey, metricLabel, config, from, to, dimension, selectedMetric);
+            const prevFrom = doubleFrom(from);
+            const prevQ = prevFrom !== from ? buildExploreQuery(metricKey, metricLabel, config, prevFrom, from, dimension, selectedMetric) : null;
+            const [currRecords, prevRecords] = await Promise.all([
+              executeDetailQuery(currQ),
+              prevQ ? executeDetailQuery(prevQ) : Promise.resolve([]),
+            ]);
+            const parse = (rec: Record<string, unknown>): EntityRow => {
+              const rawValue = rec.avg ?? rec.avgValue;
+              const value = Number(rawValue);
+              if (typeof rec.displayName !== "string" || typeof rec.dimensionValue !== "string" || rawValue == null || !Number.isFinite(value))
+                throw new Error("Dimension breakdown returned an invalid row.");
+              return {
+                entityId: typeof rec.entityId === "string" ? rec.entityId : "",
+                displayName: rec.displayName, dimensionField: dimension, dimensionValue: rec.dimensionValue,
+                avgValue: value,
+                sessions: rec.sessions != null ? Number(rec.sessions) : undefined,
+              };
+            };
+            const previous = new Map(prevRecords.map(parse).map(row => [row.dimensionValue, row.avgValue]));
+            const rows = currRecords.map(parse).map(row => ({ ...row, prevValue: previous.get(row.dimensionValue) }));
+            return { dimension, rows };
+          } catch (e: unknown) {
+            return { dimension, rows: [], error: e instanceof Error ? e.message : String(e) };
+          }
+        }));
+        if (active) setSections(loaded);
     }
     loadRows(cfg).catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : String(e)); });
     return () => { active = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [metricKey, metricLabel, from, to, dimensionConfig?.dimensions]);
+  }, [metricKey, metricLabel, from, to, dimensionConfig?.dimensions, selectedMetric?.aggregation, selectedMetric?.type, selectedMetric?.denominatorKey, selectedMetric?.displayUnit]);
 
   let envUrl = "";
   try { envUrl = getEnvironmentUrl(); } catch { /* noop */ }
@@ -1416,7 +1358,7 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
 
         {/* Body */}
         <div style={{ overflowY: "auto", flex: 1, padding: "8px 0" }}>
-          {cfg && rows === null && !error && (
+          {cfg && sections === null && !error && (
             <div style={{ padding: "24px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13, textAlign: "center" }}>
               Querying {cfg.appLabel.toLowerCase()}…
             </div>
@@ -1424,10 +1366,11 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
           {cfg && error && (
             <div style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {error}</div>
           )}
-          {cfg && rows !== null && rows.length === 0 && (
-            <div style={{ padding: "20px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13, textAlign: "center" }}>No data returned for this metric in the selected timeframe.</div>
-          )}
-          {cfg && rows !== null && rows.map((row, i) => {
+          {cfg && sections?.map(section => <section key={section.dimension} aria-label={`Dimension ${section.dimension}`}>
+            <div style={{ padding: "10px 16px 4px", fontSize: 12, fontWeight: 700, color: "#AFC7F2" }}>By {section.dimension}</div>
+            {section.error && <div role="alert" style={{ padding: "8px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {section.error}</div>}
+            {!section.error && section.rows.length === 0 && <div style={{ padding: "12px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this dimension in the selected timeframe.</div>}
+            {section.rows.map((row, i) => {
             const delta = (row.prevValue != null && row.prevValue > 0)
               ? (row.avgValue - row.prevValue) / row.prevValue * 100
               : null;
@@ -1448,18 +1391,18 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
                 </div>
                 {showDelta && (
                   <div style={{ fontSize: 10, padding: "2px 5px", borderRadius: 4, background: worsening ? "rgba(239,68,68,0.15)" : "rgba(16,185,129,0.15)", color: worsening ? "#F87171" : "#34D399", flexShrink: 0, fontWeight: 600 }}>
-                    {worsening ? "▲" : "▼"} {Math.abs(delta!).toFixed(0)}%
+                    {worsening ? "▲" : "▼"} {Math.abs(delta).toFixed(0)}%
                   </div>
                 )}
                 <div style={{ fontSize: 13, fontWeight: 700, color: i === 0 ? "#FF3D9A" : i < 3 ? "#FFF04D" : "#10B981", flexShrink: 0 }}>
-                  {formatVal(row.avgValue, cfg.valueUnit)}
+                  {selectedMetric?.displayUnit && cfg.queryType !== "frontend" ? makeMetricFmt(selectedMetric.displayUnit)(row.avgValue) : formatVal(row.avgValue, cfg.valueUnit)}
                 </div>
                 {/* Action chips */}
                 <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
                   {drilldownLinkTemplate?.trim() ? <FtrLinkButton template={drilldownLinkTemplate} row={row.displayName} /> : <button
-                    onClick={(e) => { e.stopPropagation(); openEntity(envUrl, row.entityId, cfg, row.displayName, row.appEntityId, row.sub, buildTfParam(from, to)); }}
+                    onClick={(e) => { e.stopPropagation(); openEntity(envUrl, row.entityId, cfg, row.dimensionField === "frontend.name" ? row.displayName : undefined, row.appEntityId, row.sub, buildTfParam(from, to)); }}
                     style={{ background: "rgba(69,137,255,0.12)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#7ab4ff", fontSize: 10, padding: "2px 7px", cursor: "pointer", whiteSpace: "nowrap" }}
-                    title="Open in Dynatrace"
+                    title={row.entityId ? "Open in Dynatrace" : "Open the Dynatrace app (this dimension value cannot be preselected)"}
                   >Open in Dynatrace</button>}
                   <button
                     onClick={(e) => { e.stopPropagation(); openChip("forecast", row); }}
@@ -1471,6 +1414,11 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
                     style={{ background: "rgba(16,185,129,0.1)", border: "1px solid rgba(16,185,129,0.3)", borderRadius: 5, color: "#6ee7b7", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
                     title="Diagnose this metric for this entity"
                   >Diagnose</button>
+                  <button
+                    onClick={() => setDeepDiveTarget({ label: `${row.dimensionField}: ${row.displayName}`, entityId: row.entityId || undefined, entityField: cfg.entityField, dimensionField: row.dimensionField, dimensionValue: row.dimensionValue, dimensionSource: cfg.entityField })}
+                    style={{ background: "rgba(69,137,255,0.12)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#7ab4ff", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
+                    title="Analyze recurring spikes for this entity"
+                  >Deep Dive</button>
                   <button
                     onClick={(e) => { e.stopPropagation(); openChip("baseline", row); }}
                     style={{ background: "rgba(255,200,0,0.08)", border: "1px solid rgba(255,200,0,0.25)", borderRadius: 5, color: "#FFC800", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
@@ -1486,13 +1434,11 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
                     style={{ background: "rgba(255,61,154,0.08)", border: "1px solid rgba(255,61,154,0.25)", borderRadius: 5, color: "#FF3D9A", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
                     title="Time-of-day heatmap for this entity"
                   >Heatmap</button>
-                  {cfg.queryType === "frontend" && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); openChip("dimension", row); }}
-                      style={{ background: "rgba(35,165,208,0.08)", border: "1px solid rgba(35,165,208,0.25)", borderRadius: 5, color: "#23A5D0", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
-                      title="Geographic & browser breakdown for this entity"
-                    >Dimension</button>
-                  )}
+                  <button
+                    onClick={(e) => { e.stopPropagation(); openChip("dimension", row); }}
+                    style={{ background: "rgba(35,165,208,0.08)", border: "1px solid rgba(35,165,208,0.25)", borderRadius: 5, color: "#23A5D0", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
+                    title="Break down this row by configured dimensions"
+                  >Dimension</button>
                   <button
                     onClick={(e) => { e.stopPropagation(); openChip("impact", row); }}
                     style={{ background: "rgba(139,92,246,0.08)", border: "1px solid rgba(139,92,246,0.25)", borderRadius: 5, color: "#a78bfa", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}
@@ -1506,7 +1452,8 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
                 </div>
               </div>
             );
-          })}
+            })}
+          </section>)}
         </div>
 
         {/* Footer */}
@@ -1531,11 +1478,16 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
 
   // ── Chip modal overlays ─────────────────────────────────────────────────────
   const chipRow = activeChip?.row;
-  const chipLabel = chipRow ? `${metricLabel} — ${chipRow.displayName}${chipRow.sub ? ` / ${chipRow.sub}` : ""}` : metricLabel;
+  const chipLabel = chipRow ? `${metricLabel} — ${chipRow.dimensionField}: ${chipRow.displayName}` : metricLabel;
 
   return (
     <>
       {createPortal(modal, document.body)}
+      {deepDiveTarget && (() => {
+        const metric = heatMetrics.find(item => item.label === metricLabel) ?? { label: metricLabel, metricKey, aggregation: "avg" as const };
+        const metrics = heatMetrics.length ? heatMetrics : [metric];
+        return <DeepDivePanel metrics={metrics} candidates={[{ metric, bucketIndex, score: 0 }]} target={deepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} analysisDays={analysisDays} onClose={() => setDeepDiveTarget(null)} />;
+      })()}
 
       {/* Forecast modal */}
       {activeChip?.type === "forecast" && chipRow && (
@@ -1629,15 +1581,27 @@ export function ExploreModal({ metricKey, metricLabel, from, to, onClose, dimens
       )}
 
       {/* Dimension modal */}
-      {activeChip?.type === "dimension" && chipRow && (() => {
-        const { fetchGeo, fetchBrowser } = makeDimensionFetchers(chipRow);
+      {activeChip?.type === "dimension" && chipRow && cfg && (() => {
+        const { fetchGeo, fetchBrowser, firstField, secondField, additive } = makeDimensionFetchers(chipRow);
+        const frontend = cfg.queryType === "frontend";
+        const firstTitle = selectedMetric?.drilldownDimensionFirstLabel?.trim() || (frontend && firstField === FRONTEND_CHART_DIMENSIONS.firstField ? "Country" : firstField || "First dimension");
+        const secondTitle = selectedMetric?.drilldownDimensionSecondLabel?.trim() || (frontend && secondField === FRONTEND_CHART_DIMENSIONS.secondField ? "Browser" : secondField || "Second dimension");
         return (
           <DimensionModal
+            key={`${chipRow.dimensionField}:${chipRow.dimensionValue}:${firstField}:${secondField}`}
             label={chipLabel}
             color="#4589FF"
             onClose={() => setActiveChip(null)}
             fetchGeo={fetchGeo}
             fetchBrowser={fetchBrowser}
+            strictData
+            firstTitle={firstTitle}
+            secondTitle={secondTitle}
+            displayMode={frontend || additive ? "pie" : "bars"}
+            showPercentileSelector={frontend}
+            formatValue={value => selectedMetric?.displayUnit ? makeMetricFmt(selectedMetric.displayUnit)(value) : formatVal(value, cfg.valueUnit)}
+            showValues={!frontend && additive}
+            description={frontend ? "Event-count shares · last 7 days" : additive ? "Share of displayed metric values · selected timeframe (top 8)" : "Metric values · bar length shows magnitude · selected timeframe (top 8)"}
           />
         );
       })()}

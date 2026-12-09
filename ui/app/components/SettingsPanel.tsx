@@ -1,8 +1,11 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig } from "../types";
-import { PERSONAS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics } from "../constants";
+import { PERSONAS, DEFAULT_APP_LINKS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics } from "../constants";
 import { resolveFtrLink } from "../ftrLinks";
+import { parsePersonaExport } from "../personaTransfer";
+import { DEFAULT_HEALTH_SCORE_THRESHOLDS } from "../intelligence";
+import type { PersonaExport } from "../personaTransfer";
 
 interface SettingsPanelProps {
   settings: SavedSettings;
@@ -27,6 +30,15 @@ const LABEL_STYLE: React.CSSProperties = {
   color: "rgba(255,255,255,0.45)",
   marginBottom: 3,
   display: "block",
+};
+const PERSONA_ACTION_STYLE: React.CSSProperties = {
+  background: "rgba(69,137,255,0.12)",
+  border: "1px solid rgba(69,137,255,0.3)",
+  borderRadius: 6,
+  color: "#a9c9ff",
+  padding: "5px 10px",
+  fontSize: 12,
+  cursor: "pointer",
 };
 
 
@@ -311,7 +323,7 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
             placeholder="e.g. dt.entity.service or frontend.name, page.name"
             style={INPUT_STYLE}
           />
-          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 4 }}>Splits data in drill-down view by these dimensions (e.g., service name, page name)</div>
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 4 }}>Standard metrics show a separate section for each dimension. Custom drill-down DQL keeps its own grouping.</div>
           
           {/* Preset suggestions if available for this metric */}
           {(() => {
@@ -357,6 +369,20 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
           />
           <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 4 }}>Display name for this dimension split in the UI</div>
         </div>
+        {mode !== "dql" && <div style={{ marginTop: 12 }}>
+          <div style={LABEL_STYLE}>Dimension popup charts</div>
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginBottom: 6 }}>
+            Enter fields available on this metric. Frontend metrics use user.events fields; other metrics use metric dimensions. Defaults may be unavailable if your telemetry lacks those fields.
+          </div>
+          <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+            <input aria-label="First chart dimension field" value={metric.drilldownDimensionFirstField ?? ""} onChange={(e) => onChange(index, { ...metric, drilldownDimensionFirstField: e.target.value })} placeholder="First field (geo.country.iso_code)" style={INPUT_STYLE} />
+            <input aria-label="Second chart dimension field" value={metric.drilldownDimensionSecondField ?? ""} onChange={(e) => onChange(index, { ...metric, drilldownDimensionSecondField: e.target.value })} placeholder="Second field (browser.name)" style={INPUT_STYLE} />
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input aria-label="First chart dimension label" value={metric.drilldownDimensionFirstLabel ?? ""} onChange={(e) => onChange(index, { ...metric, drilldownDimensionFirstLabel: e.target.value })} placeholder="First chart label" style={INPUT_STYLE} />
+            <input aria-label="Second chart dimension label" value={metric.drilldownDimensionSecondLabel ?? ""} onChange={(e) => onChange(index, { ...metric, drilldownDimensionSecondLabel: e.target.value })} placeholder="Second chart label" style={INPUT_STYLE} />
+          </div>
+        </div>}
         {mode === "dql" && (
           <div style={{ marginTop: 8 }}>
             <label style={LABEL_STYLE}>Drill-down DQL (optional)</label>
@@ -411,13 +437,68 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
   const [newPersonaDesc, setNewPersonaDesc] = useState("");
   const [dragSrcIdx, setDragSrcIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [renameId, setRenameId] = useState<PersonaId | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [transferMessage, setTransferMessage] = useState("");
+  const importRef = useRef<HTMLInputElement>(null);
 
   const markDirty = useCallback(() => setHasChanges(true), []);
 
   const allPersonas = useMemo<PersonaDef[]>(
-    () => [...PERSONAS, ...(draft.customPersonas ?? [])],
-    [draft.customPersonas]
+    () => [...PERSONAS.map((p) => ({ ...p, label: draft.personaLabels?.[p.id] ?? p.label })), ...(draft.customPersonas ?? [])],
+    [draft.customPersonas, draft.personaLabels]
   );
+
+  const renamePersona = () => {
+    const label = renameValue.trim();
+    if (!renameId || !label) return;
+    setDraft((prev) => PERSONAS.some((p) => p.id === renameId)
+      ? { ...prev, personaLabels: { ...prev.personaLabels, [renameId]: label } }
+      : { ...prev, customPersonas: prev.customPersonas?.map((p) => p.id === renameId ? { ...p, label } : p) });
+    setRenameId(null);
+    markDirty();
+  };
+
+  const exportPersona = (persona: PersonaDef) => {
+    const builtIn = PERSONAS.some((p) => p.id === persona.id);
+    const saved = draft.personas[persona.id];
+    const data: PersonaExport = {
+      format: "navigatoriq-persona",
+      version: 1,
+      persona: { ...persona, basePersonaId: builtIn ? persona.id : persona.basePersonaId },
+      settings: {
+        appLinks: saved?.appLinks ?? DEFAULT_APP_LINKS[persona.id] ?? [],
+        thresholds: saved?.thresholds ?? {},
+        heatMetrics: resolvePersonaHeatMetrics(persona.id, saved?.heatMetrics),
+      },
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `NavigatorIQ-persona-${persona.label.replace(/[^a-z0-9_-]+/gi, "-")}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTransferMessage("Persona exported, including any unsaved settings.");
+  };
+
+  const importPersona = async (file: File) => {
+    try {
+      if (file.size > 2 * 1024 * 1024) throw new Error("The persona file exceeds 2 MB.");
+      const imported = parsePersonaExport(await file.text(), PERSONAS.map((p) => p.id));
+      const id = `custom_${crypto.randomUUID()}`;
+      const def = { ...imported.persona, id };
+      setDraft((prev) => ({
+        ...prev,
+        customPersonas: [...(prev.customPersonas ?? []), def],
+        sharedPersonaSettings: { ...prev.sharedPersonaSettings, [id]: imported.settings },
+        personas: { ...prev.personas, [id]: imported.settings },
+      }));
+      setTransferMessage(`Imported "${def.label}" as a new shared persona. Save Changes to publish it.`);
+      markDirty();
+    } catch (error) {
+      setTransferMessage(`Import failed: ${error instanceof Error ? error.message : "Could not read the file."}`);
+    }
+  };
 
   const addCustomPersona = () => {
     if (!newPersonaName.trim()) return;
@@ -436,12 +517,14 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
     markDirty();
   };
 
-  const removeCustomPersona = (id: string) => {
+  const removePersona = (id: string) => {
     setDraft((prev) => {
       const customPersonas = (prev.customPersonas ?? []).filter((p) => p.id !== id);
       const personas = { ...prev.personas };
       delete personas[id];
-      return { ...prev, customPersonas, personas };
+      const sharedPersonaSettings = { ...prev.sharedPersonaSettings };
+      delete sharedPersonaSettings[id];
+      return { ...prev, customPersonas, personas, sharedPersonaSettings };
     });
     if (activePersona === id) setActivePersona(PERSONAS[0].id);
     markDirty();
@@ -467,7 +550,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
   };
 
   const resetPersonaHeatMetrics = (personaId: PersonaId) => {
-    updatePersonaHeatMetrics(personaId, [...(DEFAULT_HEAT_METRICS[personaId] ?? [])]);
+    updatePersonaHeatMetrics(personaId, [...(draft.sharedPersonaSettings?.[personaId]?.heatMetrics ?? DEFAULT_HEAT_METRICS[personaId] ?? [])]);
   };
 
   const handleSave = () => {
@@ -634,36 +717,30 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
             {activeTab === "personas" && (
               <div>
                 <h3 style={{ margin: "0 0 6px", fontSize: 15, fontWeight: 700, color: "#fff" }}>Manage Personas</h3>
-                <p style={{ margin: "0 0 20px", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>Create custom personas and configure their metrics in the Metrics tab.</p>
+                <p style={{ margin: "0 0 12px", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>Create, rename, export, or import personas. Changes are shared when saved; individual metric edits remain personal.</p>
+                <input ref={importRef} type="file" accept=".json,application/json" style={{ display: "none" }} onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  if (file) void importPersona(file);
+                }} />
+                <button onClick={() => importRef.current?.click()} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.4)", borderRadius: 6, color: "#7ab4ff", padding: "7px 12px", cursor: "pointer", marginBottom: 12 }}>Import Persona</button>
+                {transferMessage && <div role="status" style={{ fontSize: 12, color: "#a9c9ff", marginBottom: 12 }}>{transferMessage}</div>}
 
-                {/* Built-in */}
-                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 8 }}>Built-in Personas</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 24 }}>
-                  {PERSONAS.map((p) => (
-                    <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 8, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, padding: "8px 12px" }}>
-                      <span style={{ fontSize: 18 }}>{p.icon}</span>
-                      <div>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: "#fff" }}>{p.label}</div>
-                        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.45)" }}>{p.description}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Custom personas */}
-                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 8 }}>Custom Personas</div>
-                {(draft.customPersonas ?? []).length === 0 && (
-                  <div style={{ padding: "16px 0", fontSize: 13, color: "rgba(255,255,255,0.3)" }}>No custom personas yet. Create one below.</div>
-                )}
-                {(draft.customPersonas ?? []).map((p) => (
+                {allPersonas.map((p) => (
                   <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, padding: "10px 14px", marginBottom: 8 }}>
                     <span style={{ fontSize: 22 }}>{p.icon}</span>
                     <div style={{ flex: 1 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: "#fff" }}>{p.label}</div>
+                      {renameId === p.id
+                        ? <input aria-label={`Rename ${p.label}`} value={renameValue} onChange={(e) => setRenameValue(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") renamePersona(); if (e.key === "Escape") setRenameId(null); }} style={INPUT_STYLE} />
+                        : <div style={{ fontSize: 13, fontWeight: 600, color: "#fff" }}>{p.label}{PERSONAS.some((builtIn) => builtIn.id === p.id) ? " (built-in)" : ""}</div>}
                       <div style={{ fontSize: 11, color: "rgba(255,255,255,0.45)" }}>{p.description}</div>
                     </div>
+                    {renameId === p.id
+                      ? <><button style={PERSONA_ACTION_STYLE} disabled={!renameValue.trim()} onClick={renamePersona}>Apply</button><button style={PERSONA_ACTION_STYLE} onClick={() => setRenameId(null)}>Cancel</button></>
+                      : <button style={PERSONA_ACTION_STYLE} onClick={() => { setRenameId(p.id); setRenameValue(p.label); }}>Rename</button>}
+                    <button style={PERSONA_ACTION_STYLE} onClick={() => exportPersona(p)}>Export</button>
                     <button
-                      onClick={() => removeCustomPersona(p.id)}
+                      onClick={() => removePersona(p.id)}
                       style={{ background: "rgba(194,25,48,0.15)", border: "1px solid rgba(194,25,48,0.3)", color: "#ff6b7a", borderRadius: 6, padding: "5px 12px", fontSize: 12, cursor: "pointer" }}
                     >
                       Remove
@@ -746,6 +823,85 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                       ]}
                     />
                     <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 6 }}>How often to re-run all DQL queries.</div>
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 20 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0", marginBottom: 8 }}>Overall health score ranges</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+                    <label style={{ ...LABEL_STYLE, fontSize: 12 }}>
+                      Yellow starts at
+                      <select
+                        aria-label="Yellow health score starts at"
+                        style={{ ...INPUT_STYLE, marginTop: 6 }}
+                        value={(draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).yellowMin}
+                        onChange={(e) => {
+                          const yellowMin = Number(e.target.value);
+                          setDraft((prev) => ({ ...prev, global: { ...prev.global, healthScoreThresholds: { ...(prev.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS), yellowMin } } }));
+                          markDirty();
+                        }}
+                      >
+                        {Array.from({ length: (draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).greenMin - 1 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}</option>)}
+                      </select>
+                    </label>
+                    <label style={{ ...LABEL_STYLE, fontSize: 12 }}>
+                      Green starts at
+                      <select
+                        aria-label="Green health score starts at"
+                        style={{ ...INPUT_STYLE, marginTop: 6 }}
+                        value={(draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).greenMin}
+                        onChange={(e) => {
+                          const greenMin = Number(e.target.value);
+                          setDraft((prev) => ({ ...prev, global: { ...prev.global, healthScoreThresholds: { ...(prev.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS), greenMin } } }));
+                          markDirty();
+                        }}
+                      >
+                        {Array.from({ length: 100 - (draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).yellowMin }, (_, i) => {
+                          const value = (draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).yellowMin + i + 1;
+                          return <option key={value} value={value}>{value}</option>;
+                        })}
+                      </select>
+                    </label>
+                  </div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", marginTop: 6 }}>
+                    Red: 0–{(draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).yellowMin - 1}; yellow: {(draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).yellowMin}–{(draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).greenMin - 1}; green: {(draft.global?.healthScoreThresholds ?? DEFAULT_HEALTH_SCORE_THRESHOLDS).greenMin}–100. Applies to all personas; individual metric thresholds are unchanged.
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 20, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+                  <div>
+                    <label style={{ ...LABEL_STYLE, fontSize: 12, marginBottom: 6 }}>Deep Dive risk threshold</label>
+                    <CustomSelect<number>
+                      value={draft.global?.deepDiveRiskZ ?? 1.5}
+                      onChange={(val) => { setDraft((prev) => ({ ...prev, global: { ...prev.global, deepDiveRiskZ: val } })); markDirty(); }}
+                      options={[{ value: 0.75, label: "0.75 standard deviations" }, { value: 1.5, label: "1.5 standard deviations (default)" }, { value: 2, label: "2 standard deviations" }, { value: 2.5, label: "2.5 standard deviations" }, { value: 3, label: "3 standard deviations" }]}
+                    />
+                    <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 6 }}>Measures deterioration against the analysis period baseline.</div>
+                  </div>
+                  <div>
+                    <label style={{ ...LABEL_STYLE, fontSize: 12, marginBottom: 6 }}>Deep Dive leading-indicator window</label>
+                    <CustomSelect<number>
+                      value={draft.global?.deepDiveLookbackBuckets ?? 3}
+                      onChange={(val) => { setDraft((prev) => ({ ...prev, global: { ...prev.global, deepDiveLookbackBuckets: val } })); markDirty(); }}
+                      options={[1, 2, 3, 4, 6, 12].map(value => ({ value, label: `${value} previous bucket${value === 1 ? "" : "s"}${value === 3 ? " (default)" : ""}` }))}
+                    />
+                    <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 6 }}>Uses the selected timeframe's bucket size.</div>
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 20, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+                  <div>
+                    <label style={{ ...LABEL_STYLE, fontSize: 12, marginBottom: 6 }}>Deep Dive analysis depth</label>
+                    <CustomSelect<string>
+                      value={draft.global?.deepDiveAnalysisDepth ?? "30d"}
+                      onChange={(val) => { setDraft((prev) => ({ ...prev, global: { ...prev.global, deepDiveAnalysisDepth: val as "30d" | "14d" | "7d" } })); markDirty(); }}
+                      options={[
+                        { value: "30d", label: "30 days (slowest, most data)" },
+                        { value: "14d", label: "14 days (balanced)" },
+                        { value: "7d", label: "7 days (fastest, less data)" },
+                      ]}
+                    />
+                    <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 6 }}>Shorter timeframes analyze faster but use fewer historical episodes.</div>
                   </div>
                 </div>
 

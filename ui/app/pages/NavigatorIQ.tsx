@@ -33,6 +33,9 @@ import type { DavisProblemsResult } from "../queries";
 import { computeAssessment, computeHeat } from "../intelligence";
 import type { CustomHeatMetric } from "../intelligence";
 import { PersonaPickerModal } from "../components/PersonaPickerModal";
+import { PersonaHealthProbe } from "../components/PersonaHealthProbe";
+import { PersonaHealthIndicator } from "../components/PersonaHealthIndicator";
+import type { PersonaHealthStatus } from "../components/PersonaHealthProbe";
 import { SettingsPanel } from "../components/SettingsPanel";
 import { AssessmentPanel } from "../components/AssessmentPanel";
 import { ForecastModal } from "../components/ForecastModal";
@@ -97,14 +100,20 @@ export function NavigatorIQ() {
     const shared = parseSettings(sharedState.data?.value as string | undefined);
     const user = parseSettings(userState.data?.value as string | undefined);
     // Migration: if user key is empty, pull personas+global from old shared key
-    const hasUserData = Object.keys(user.personas).length > 0 || !!user.global?.defaultPersona;
+    const hasUserData = Object.keys(user.personas).length > 0 || !!user.global?.defaultPersona || !!user.global?.healthScoreThresholds;
     const userPart = hasUserData ? user : { personas: shared.personas ?? {}, global: shared.global ?? {} };
-    return { ...userPart, customPersonas: shared.customPersonas };
+    return {
+      ...userPart,
+      personas: { ...shared.sharedPersonaSettings, ...userPart.personas },
+      customPersonas: shared.customPersonas,
+      personaLabels: shared.personaLabels,
+      sharedPersonaSettings: shared.sharedPersonaSettings,
+    };
   }, [localSettings, sharedState.data?.value, userState.data?.value]);
 
   const handleSaveSettings = useCallback((s: SavedSettings) => {
     saveUserRaw({ key: USER_SETTINGS_KEY, body: { value: JSON.stringify({ personas: s.personas, global: s.global }) } });
-    saveSharedRaw({ key: SHARED_SETTINGS_KEY, body: { value: JSON.stringify({ customPersonas: s.customPersonas }) } });
+    saveSharedRaw({ key: SHARED_SETTINGS_KEY, body: { value: JSON.stringify({ customPersonas: s.customPersonas, personaLabels: s.personaLabels, sharedPersonaSettings: s.sharedPersonaSettings }) } });
     setLocalSettings(s);
   }, [saveUserRaw, saveSharedRaw]);
 
@@ -144,6 +153,7 @@ export function NavigatorIQ() {
   const effectiveInterval = zoom?.interval ?? tf.interval;
 
   const personaSettings = settings.personas[persona];
+  const personaBehavior = settings.customPersonas?.find((p) => p.id === persona)?.basePersonaId ?? persona;
   const heatMetrics = useMemo(() => resolvePersonaHeatMetrics(persona, personaSettings?.heatMetrics), [persona, personaSettings?.heatMetrics]);
   const dqlMetrics = useMemo(() => heatMetrics.filter((m) => m.type === "dql" || Boolean(m.dqlQuery?.trim())), [JSON.stringify(heatMetrics)]); // eslint-disable-line react-hooks/exhaustive-deps
   const customHeatQ = useMemo(
@@ -301,7 +311,11 @@ export function NavigatorIQ() {
   const isLoading = isTabLoaded && [svcR, logR, hostR, k8sR, secR, atkR, dbR, netErrR, netConR, dxR, synthR, deplR, wfR, dxTlR, ptlR, secTlR, deplTlR, davisR, davisTlR, customHeatR, dql0R, dql1R, dql2R, dql3R, dql4R, dql5R, dql6R, dql7R, dql8R, dql9R].some((r) => r.isLoading);
 
   // ─── Assessment ─────────────────────────────────────────────────────────
-  const personaThresholds = settings.personas[persona]?.thresholds;
+  const getThresholds = (personaId: string, behaviorId: string) => {
+    return settings.personas[personaId]?.thresholds ?? settings.personas[behaviorId]?.thresholds ?? {};
+  };
+
+  const personaThresholds = getThresholds(persona, personaBehavior);
   const assessment = useMemo(
     () => {
       const standardMetrics: CustomHeatMetric[] = parseCustomHeat(recs(customHeatR), heatMetrics);
@@ -318,12 +332,12 @@ export function NavigatorIQ() {
         dqlMetrics[9] ? parseDqlHeatResult(recs(dql9R), dqlMetrics[9]) : null,
       ].filter(Boolean) as CustomHeatMetric[];
       const customMetrics = [...standardMetrics, ...dqlResults];
-      return computeAssessment(curResults, prevResults, persona, personaThresholds ?? {}, tf, customMetrics.length > 0 ? customMetrics : undefined, heatMetrics);
+      return computeAssessment(curResults, prevResults, personaBehavior, personaThresholds ?? {}, tf, customMetrics.length > 0 ? customMetrics : undefined, heatMetrics, settings.global?.healthScoreThresholds);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [curResults, prevResults, persona, personaThresholds, tf, customHeatR.data, dql0R.data, dql1R.data, dql2R.data, dql3R.data, dql4R.data, dql5R.data, dql6R.data, dql7R.data, dql8R.data, dql9R.data, dqlMetrics, heatMetrics]
+    [curResults, prevResults, personaBehavior, personaThresholds, tf, customHeatR.data, dql0R.data, dql1R.data, dql2R.data, dql3R.data, dql4R.data, dql5R.data, dql6R.data, dql7R.data, dql8R.data, dql9R.data, dqlMetrics, heatMetrics, settings.global?.healthScoreThresholds]
   );
-  const isDeveloperPartial = persona === "developer" && isLoading && assessment.dataAvailable && assessment.heatScores.length > 1;
+  const isDeveloperPartial = personaBehavior === "developer" && isLoading && assessment.dataAvailable && assessment.heatScores.length > 1;
 
   // ─── Sparkline enrichment — attach per-metric timeline to each item ────
   const assessmentWithSparklines = useMemo(() => {
@@ -348,71 +362,6 @@ export function NavigatorIQ() {
     return { ...assessment, redItems: enrich(assessment.redItems), yellowItems: enrich(assessment.yellowItems), greenItems: enrich(assessment.greenItems) };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assessment, curResults]);
-
-  // ─── Cross-persona health signals ──────────────────────────────────────
-  const personaHealthMap = useMemo((): Record<string, "red" | "yellow" | "green"> => {
-    const map: Record<string, "red" | "yellow" | "green"> = {};
-    const standardIds = new Set(PERSONAS.map((p) => p.id));
-    const all = [...PERSONAS, ...(settings.customPersonas ?? [])];
-
-    // Propagate signals from active assessment's hot buckets to related standard personas
-    const crossSignals: Record<string, "red" | "yellow"> = {};
-    const METRIC_PERSONA: [RegExp, string[]][] = [
-      [/^dt\.service\.|^dt\.database_service\./, ["developer", "sre", "devops"]],
-      [/^dt\.database\.|^dt\.db\./, ["dba"]],
-      [/^dt\.host\.|^dt\.process\.(?!network)/, ["platform", "k8s"]],
-      [/^dt\.process\.network\.|^dt\.network\./, ["network"]],
-      [/^dt\.rum\.|^dt\.frontend\./, ["digital"]],
-      [/^dt\.kubernetes\.|^dt\.k8s\./, ["k8s", "platform"]],
-    ];
-    for (const bd of assessment.bucketDetails) {
-      if (bd.level === "normal" || bd.level === "elevated") continue;
-      const sev: "red" | "yellow" = bd.level === "spike" ? "red" : "yellow";
-      for (const m of bd.metrics) {
-        if (!m.metricKey) continue;
-        for (const [pat, pids] of METRIC_PERSONA) {
-          if (pat.test(m.metricKey)) {
-            for (const pid of pids) {
-              if (!crossSignals[pid] || (crossSignals[pid] === "yellow" && sev === "red")) crossSignals[pid] = sev;
-            }
-          }
-        }
-      }
-    }
-
-    for (const p of all) {
-      try {
-        if (p.id === persona) { map[p.id] = assessment.overallHealth; continue; }
-        if (!standardIds.has(p.id)) { map[p.id] = "green"; continue; }
-        const a = computeAssessment(curResults, prevResults, p.id, settings.personas[p.id]?.thresholds ?? {}, tf);
-        const cross = crossSignals[p.id];
-        const std = a.overallHealth;
-        if (!cross || std === "red") { map[p.id] = std; }
-        else if (cross === "red") { map[p.id] = "red"; }
-        else if (std === "green") { map[p.id] = "yellow"; }
-        else { map[p.id] = std; }
-      } catch { /* skip */ }
-    }
-
-    // Adjacency: when active persona is non-green, nudge related personas to at least yellow
-    if (assessment.overallHealth !== "green") {
-      const ADJACENT: Record<string, string[]> = {
-        developer: ["sre", "devops"],
-        sre:       ["developer", "devops"],
-        platform:  ["k8s"],
-        k8s:       ["platform"],
-        dba:       ["developer", "sre"],
-        network:   ["platform"],
-        digital:   ["developer", "sre"],
-        devops:    ["developer", "sre"],
-      };
-      for (const pid of ADJACENT[persona] ?? []) {
-        if (map[pid] === "green") map[pid] = "yellow";
-      }
-    }
-    return map;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curResults, prevResults, tf, settings, persona, assessment.overallHealth, assessment.bucketDetails]);
 
   // ─── Health score history ───────────────────────────────────────────────
   const healthHistory: HealthHistory = useMemo(() => {
@@ -549,10 +498,42 @@ export function NavigatorIQ() {
 
   // ─── Render ─────────────────────────────────────────────────────────────
   const allPersonas = useMemo(
-    () => [...PERSONAS, ...(settings.customPersonas ?? [])],
-    [settings.customPersonas]
+    () => [...PERSONAS.map((p) => ({ ...p, label: settings.personaLabels?.[p.id] ?? p.label })), ...(settings.customPersonas ?? [])],
+    [settings.customPersonas, settings.personaLabels]
   );
   const activePersonaDef = allPersonas.find((p) => p.id === persona) ?? PERSONAS[0];
+  const probeGeneration = JSON.stringify([persona, effectiveFrom, effectiveTo, effectiveInterval, refreshSeed, settings.personas, settings.customPersonas, settings.global?.healthScoreThresholds]);
+  const [probeResults, setProbeResults] = useState<Record<string, { generation: string; status: PersonaHealthStatus }>>({});
+  const reportProbe = useCallback((id: PersonaId, generation: string, status: PersonaHealthStatus) => {
+    setProbeResults((prev) => {
+      const old = prev[id];
+      if (old?.generation === generation && old.status.state === status.state
+        && (status.state !== "ready" || (old.status.state === "ready" && old.status.health === status.health))
+        && (status.state !== "error" || (old.status.state === "error" && old.status.message === status.message))) return prev;
+      return { ...prev, [id]: { generation, status } };
+    });
+  }, []);
+  const probePersonas = useMemo(() => allPersonas.map((p) => {
+    const behavior = p.basePersonaId ?? p.id;
+    return {
+      id: p.id,
+      behavior,
+      metrics: resolvePersonaHeatMetrics(p.id, settings.personas[p.id]?.heatMetrics),
+      thresholds: settings.personas[p.id]?.thresholds ?? settings.personas[behavior]?.thresholds ?? {},
+    };
+  }), [allPersonas, settings.personas]);
+  const activeMetricError = customHeatR.isError || dqlErrors.length > 0;
+  const activeStatus: PersonaHealthStatus = isLoading
+    ? { state: "loading" }
+    : activeMetricError
+      ? { state: "error", message: "A configured metric query failed." }
+      : { state: "ready", health: assessment.overallHealth };
+  const personaHealthMap: Record<string, PersonaHealthStatus> = {};
+  for (const p of allPersonas) {
+    const result = probeResults[p.id];
+    personaHealthMap[p.id] = p.id === persona ? activeStatus
+      : !isLoading && result?.generation === probeGeneration ? result.status : { state: "loading" };
+  }
 
   const dtIntelligenceEnabled = settings.global?.dtIntelligenceEnabled ?? false;
   const buildDTPrompt = useCallback(() => buildDTPromptNavigatorIQ({
@@ -578,6 +559,9 @@ export function NavigatorIQ() {
   return (
     <DTIntelligenceContext.Provider value={{ open: dtOpen, close: () => setDtOpen(false), activeTab: 0 }}>
     <div className="iq-page">
+      {!isLoading && probePersonas.filter((p) => p.id !== persona).map((p) => (
+        <PersonaHealthProbe key={`${p.id}:${probeGeneration}`} {...p} generation={probeGeneration} current={curResults} previous={prevResults} timeframe={tf} from={effectiveFrom} to={effectiveTo} interval={effectiveInterval} seed={refreshSeed} healthScoreThresholds={settings.global?.healthScoreThresholds} report={reportProbe} />
+      ))}
       <PersonaPickerModal
         appVersion={APP_VERSION}
         whatsNew={IQ_WHATS_NEW}
@@ -678,7 +662,7 @@ export function NavigatorIQ() {
             </div>
           )}
           {(isLoading || dqlErrors.length === 0 || assessment.heatScores.length > 0) && (
-            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={persona} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={(() => { const m = effectiveInterval.match(/^(\d+)([mh])$/); return m ? parseInt(m[1]) * (m[2] === "h" ? 3600000 : 60000) : 60000; })()} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} />
+            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={(() => { const m = effectiveInterval.match(/^(\d+)([mh])$/); return m ? parseInt(m[1]) * (m[2] === "h" ? 3600000 : 60000) : 60000; })()} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} />
           )}
         </div>
       </div>
@@ -804,7 +788,7 @@ interface PersonaChipProps {
   persona: { id: PersonaId; icon: string; label: string };
   personas: { id: PersonaId; icon: string; label: string; description: string }[];
   onSelect: (id: PersonaId) => void;
-  personaHealth?: Record<string, "red" | "yellow" | "green">;
+  personaHealth?: Record<string, PersonaHealthStatus>;
 }
 
 function PersonaChip({ persona, personas, onSelect, personaHealth }: PersonaChipProps) {
@@ -820,8 +804,7 @@ function PersonaChip({ persona, personas, onSelect, personaHealth }: PersonaChip
     return () => document.removeEventListener("mousedown", handler);
   }, [open]);
 
-  const otherIssue = Object.entries(personaHealth ?? {}).some(([id, h]) => id !== persona.id && (h === "red" || h === "yellow"));
-  const otherIssueColor = Object.entries(personaHealth ?? {}).some(([id, h]) => id !== persona.id && h === "red") ? "#EF4444" : "#F59E0B";
+  const currentStatus = personaHealth?.[persona.id];
   return (
     <div ref={ref} style={{ position: "relative", flexShrink: 0 }}>
       <button
@@ -830,14 +813,13 @@ function PersonaChip({ persona, personas, onSelect, personaHealth }: PersonaChip
       >
         <span>{persona.icon}</span>
         <span>{persona.label}</span>
-        {otherIssue && <div style={{ width: 6, height: 6, borderRadius: "50%", background: otherIssueColor, boxShadow: `0 0 5px ${otherIssueColor}`, flexShrink: 0 }} title="Another persona has issues" />}
+        <PersonaHealthIndicator status={currentStatus} />
         <span style={{ fontSize: 10, opacity: 0.7 }}>{open ? "▲" : "▼"}</span>
       </button>
       {open && (
         <div style={{ position: "absolute", top: "calc(100% + 8px)", left: 0, background: "#0f1422", border: "1px solid rgba(69,137,255,0.25)", borderRadius: 10, padding: 8, zIndex: 1000, minWidth: 220, boxShadow: "0 8px 32px rgba(0,0,0,0.6)" }}>
           {personas.map((p) => {
-            const health = personaHealth?.[p.id];
-            const dotCol = health === "red" ? "#EF4444" : health === "yellow" ? "#F59E0B" : health === "green" ? "#10B981" : null;
+            const status = personaHealth?.[p.id];
             return (
               <button
                 key={p.id}
@@ -849,9 +831,7 @@ function PersonaChip({ persona, personas, onSelect, personaHealth }: PersonaChip
                   <div style={{ fontWeight: p.id === persona.id ? 700 : 600 }}>{p.label}</div>
                   <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)" }}>{p.description}</div>
                 </div>
-                {dotCol && (
-                  <div style={{ width: 7, height: 7, borderRadius: "50%", background: dotCol, boxShadow: `0 0 5px ${dotCol}`, flexShrink: 0 }} />
-                )}
+                <PersonaHealthIndicator status={status} />
               </button>
             );
           })}

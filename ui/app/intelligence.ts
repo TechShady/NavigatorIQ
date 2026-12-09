@@ -15,8 +15,15 @@ import type {
   HeatBucketDetail,
   HeatBucketMetric,
   HeatMetricConfig,
+  GlobalSettings,
 } from "./types";
 import { DEFAULT_THRESHOLDS, CUSTOM_APPS } from "./constants";
+
+export const DEFAULT_HEALTH_SCORE_THRESHOLDS = { yellowMin: 61, greenMin: 81 };
+
+export function healthSeverity(score: number, thresholds = DEFAULT_HEALTH_SCORE_THRESHOLDS): Severity {
+  return score >= thresholds.greenMin ? "green" : score >= thresholds.yellowMin ? "yellow" : "red";
+}
 
 // ─── Heat / Z-score computation ────────────────────────────────────────────
 
@@ -853,7 +860,8 @@ export function computeAssessment(
   partialThresholds: Partial<ThresholdConfig>,
   tf: TimeframeInfo,
   customMetrics?: CustomHeatMetric[],
-  heatMetricConfigs?: HeatMetricConfig[]
+  heatMetricConfigs?: HeatMetricConfig[],
+  healthScoreThresholds?: GlobalSettings["healthScoreThresholds"]
 ): Assessment {
   const t: ThresholdConfig = { ...DEFAULT_THRESHOLDS, ...partialThresholds };
 
@@ -1034,13 +1042,15 @@ export function computeAssessment(
     }
   }
 
-  const overallHealth: Severity = redItems.length > 0 ? "red" : yellowItems.length > 0 ? "yellow" : "green";
+  // ─── Single source of truth: calculate score FIRST, then derive color ─────
+  const totalItems = redItems.length + yellowItems.length + greenItems.length;
+  const healthScore = totalItems === 0 ? 100 : Math.max(0, Math.round(100 - (redItems.length * 25 + yellowItems.length * 10) / Math.max(1, totalItems) * 4));
+  
+  const overallHealth = healthSeverity(healthScore, healthScoreThresholds);
+  
   const narrative = (redItems.length === 0 && yellowItems.length === 0 && !hasAnyData)
     ? `No monitoring data found for ${tf.label}. Ensure Dynatrace agents are active and the environment has traffic in this window.`
     : buildNarrative(allItems, persona, tf, cur, prev);
-
-  const totalItems = redItems.length + yellowItems.length + greenItems.length;
-  const healthScore = totalItems === 0 ? 100 : Math.max(0, Math.round(100 - (redItems.length * 25 + yellowItems.length * 10) / Math.max(1, totalItems) * 4));
 
   return { redItems, yellowItems, greenItems, overallHealth, healthScore, narrative, dataAvailable: true, heatScores, bucketLabel: tf.bucketLabel, bucketDetails };
 }

@@ -1,23 +1,17 @@
 import type { PersonaDef, PersonaId, AppLink, ThresholdConfig, TimeframeTab, TimeframeInfo, HeatMetricConfig, DimensionConfig } from "./types";
 
-export const APP_VERSION = "0.4.126";
+export const APP_VERSION = "0.4.160";
 export const REPO_URL = "https://github.com/TechShady/NavigatorIQ";
 export const STATE_PREFIX = "iq";
 
 export const NOOP_QUERY = "fetch logs | limit 0";
 
 export const IQ_WHATS_NEW: string[] = [
-  "Persona picker scrolls within the window without needing to maximize",
-  "Hotness Assist excludes all-zero buckets even when no metric is marked as traffic",
-  "Mobile Experience persona with sessions, errors, error rate, crashes, and crash rate, including per-app drill-downs",
-  "Session rate dimensions use weighted percentages and distinguish rate from session share",
-  "Hotness Assist excludes no-data buckets from comparisons, timelines, and analysis",
-  "Drag to zoom: select a range on the heat strip and click Zoom in to narrow the timeframe",
-  "Inline sparklines on assessment cards — see the shape of each metric at a glance",
-  "📋 Share button — copy a Slack-ready assessment report with one click",
-  "Cross-metric correlation in Hotness Assist — discover which metrics spike together",
-  "Initial release of NavigatorIQ — persona-driven operational intelligence",
-  "9 personas with role-specific assessments and recommendations",
+  "Rename personas and import or export individual persona configurations",
+  "Deep Dive adds an executive summary and held-out watchpoint evaluation",
+  "Deep Dive adds an episode explorer and confidence intervals",
+  "Download the detailed Deep Dive overview from Help",
+  "Deep Dive pills now feature a microscope icon",
 ];
 
 export const PERSONAS: PersonaDef[] = [
@@ -345,9 +339,32 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
   ],
 };
 
+export const FRONTEND_CHART_DIMENSIONS = { firstField: "geo.country.iso_code", secondField: "browser.name" } as const;
+
+function withChartDefaults(metric: HeatMetricConfig): HeatMetricConfig {
+  if (metric.type === "dql" || metric.dqlQuery?.trim()) return metric;
+  const defaults = /^(dt\.frontend\.|dt\.rum\.)/.test(metric.metricKey)
+    ? { ...FRONTEND_CHART_DIMENSIONS, firstLabel: "Country", secondLabel: "Browser" }
+    : ["dt.service.request.count", "dt.service.request.failure_count", "dt.service.request.response_time"].includes(metric.metricKey)
+      ? { firstField: "endpoint.name", secondField: "http.request.method", firstLabel: "Endpoint", secondLabel: "HTTP method" }
+      : ["dt.host.cpu.usage", "dt.host.memory.usage"].includes(metric.metricKey)
+        ? { firstField: "host.name", secondField: "dt.host_group.id", firstLabel: "Host", secondLabel: "Host group" }
+        : undefined;
+  if (!defaults) return metric;
+  const firstField = metric.drilldownDimensionFirstField ?? defaults.firstField;
+  const secondField = metric.drilldownDimensionSecondField ?? defaults.secondField;
+  return {
+    ...metric,
+    drilldownDimensionFirstField: firstField,
+    drilldownDimensionSecondField: secondField,
+    drilldownDimensionFirstLabel: metric.drilldownDimensionFirstLabel ?? (firstField === defaults.firstField ? defaults.firstLabel : undefined),
+    drilldownDimensionSecondLabel: metric.drilldownDimensionSecondLabel ?? (secondField === defaults.secondField ? defaults.secondLabel : undefined),
+  };
+}
+
 export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetricConfig[]): HeatMetricConfig[] {
   const defaults = DEFAULT_HEAT_METRICS[persona] ?? [];
-  if (!saved) return defaults;
+  if (!saved) return defaults.map(withChartDefaults);
   const savedByLabel = new Map(saved.map(metric => [metric.label, metric]));
   const defaultLabels = new Set(defaults.map(metric => metric.label));
   const builtIn = defaults.map(def => {
@@ -371,7 +388,7 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
       dimensionConfig: metric.dimensionConfig ?? def.dimensionConfig,
     };
   });
-  return [...builtIn, ...saved.filter(metric => !defaultLabels.has(metric.label))];
+  return [...builtIn, ...saved.filter(metric => !defaultLabels.has(metric.label))].map(withChartDefaults);
 }
 
 /** Dimension presets for different metric types */

@@ -17,7 +17,7 @@ export function usesMobileSessionRows(ctx: DqlDrillContext): boolean {
   return ctx.mobileSession || DEFAULT_HEAT_METRICS.mobile.some(metric => metric.drilldownQuery === ctx.metric.drilldownQuery);
 }
 
-export async function executeDetailQuery(query: string): Promise<Record<string, unknown>[]> {
+export async function executeDetailQuery(query: string, requireComplete = false): Promise<Record<string, unknown>[]> {
   const start = await queryExecutionClient.queryExecute({ body: { query, requestTimeoutMilliseconds: 30000 } });
   let response = start;
   const deadline = Date.now() + 180000;
@@ -28,6 +28,13 @@ export async function executeDetailQuery(query: string): Promise<Record<string, 
     if (response.state === "RUNNING" || response.state === "NOT_STARTED") await new Promise(resolve => setTimeout(resolve, 500));
   }
   if (response.state !== "SUCCEEDED" || !response.result) throw new Error(`Query did not succeed (${response.state}).`);
+  if (requireComplete) {
+    const metadata = response.result.metadata.grail;
+    const warnings = metadata?.notifications?.filter(notification => notification.severity === "WARN" || notification.severity === "ERROR"
+      || /LIMIT|TRUNCAT|SAMPL|PARTIAL/i.test(notification.notificationType ?? ""));
+    if (metadata?.sampled || warnings?.length)
+      throw new Error(`Query completeness could not be established: ${warnings?.map(warning => warning.message ?? warning.notificationType).join("; ") || "sampled result"}`);
+  }
   if (response.result.records.some(record => record === null)) throw new Error("Query returned an invalid record.");
   return response.result.records.filter((record): record is NonNullable<typeof record> => record !== null);
 }

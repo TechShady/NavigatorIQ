@@ -149,6 +149,7 @@ const SECTIONS: HelpSection[] = [
         <ul style={UL}>
           <li><span style={{ color: "#10B981" }}>● Green dot</span> in the marker zone above a bar — a deployment event occurred in that interval</li>
           <li><span style={{ color: "#FF073A", fontWeight: 700 }}>Red number</span> in the marker zone — how many Davis Problems <em>opened</em> in that interval. In dense views (Today / 7d), shows as a size-scaled red dot instead of a number to avoid overlap</li>
+          <li><strong style={{ color: "#fff" }}>Problem Assessment</strong> — compares heat immediately before and after each problem-opening bucket. Summary counts are buckets, not problems; missing neighboring heat or differing timeline lengths make the comparison unavailable. The comparison assumes the timelines align; equal lengths alone do not guarantee this. Higher heat does not necessarily mean worse health, and the comparison does not establish cause.</li>
           <li><strong style={{ color: "#fff" }}>Click a bar</strong> — opens Bucket Diagnosis for that specific window</li>
           <li><strong style={{ color: "#fff" }}>Click and drag across multiple bars</strong> — selects a range; click <strong style={{ color: "#fff" }}>Zoom in</strong> in the selection popup to reload the app for that window. Use <strong style={{ color: "#fff" }}>✕ Exit zoom</strong> to return to the full tab window.</li>
           <li><strong style={{ color: "#fff" }}>🔥 Hotness Assist</strong> — deep-dive analysis panel for the full timeline</li>
@@ -206,8 +207,33 @@ const SECTIONS: HelpSection[] = [
         </p>
         <ul style={UL}>
           <li>Supported metrics show entity or configured dimension rows; custom DQL can supply its own breakdown.</li>
-          <li>Available row pills include Forecast, Diagnose, Baseline, Cost Impact, Heatmap, Dimension, Impact and Anomaly. Availability and detail depend on the metric and data.</li>
+          <li>Available row pills include Forecast, Diagnose, Deep Dive, Baseline, Cost Impact, Heatmap, Dimension, Impact and Anomaly. Availability and detail depend on the metric and data.</li>
           <li>Use <strong style={{ color: "#fff" }}>Open in Dynatrace</strong> where available to continue investigating. Digital Experience can show geographic and browser dimensions; Mobile Experience supports country and OS breakdowns.</li>
+        </ul>
+      </div>
+    ),
+  },
+  {
+    id: "deep-dive",
+    icon: "🔎",
+    title: "Deep Dive",
+    content: (
+      <div style={SECTION_STYLE}>
+        <p style={P}>Open Deep Dive from Activity Heat or a Follow the Red row. Activity Heat selects up to four distinct elevated episodes, ranked by their peak severity; Follow the Red uses the selected metric, entity, and bucket.</p>
+        <p style={P}>The analysis requests a history window scaled to the selected timeframe (1–30 days), ending at the selected timeframe end and using the current bucket interval. Smaller intervals require more processing. Some personas use session or span queries rather than pre-aggregated metrics.</p>
+        <p style={P}>On Activity Heat, select <strong style={{ color: "#fff" }}>All-Bucket Patterns</strong> below the spike tabs to analyze persona-wide history, even when no spike qualifies. The report ranks recurring non-traffic signals and pairs across all history buckets, compares preceding signals including traffic with non-spike buckets, and shows coverage, selected-timeframe context, failed series, and later-period validation when supported.</p>
+        <p style={P}>Once the analysis is ready, use <strong style={{ color: "#fff" }}>PDF</strong> to open a printable report for the selected spike or All-Bucket Patterns. Allow pop-ups and use the print dialog to save it as a PDF.</p>
+        <p style={P}><a href="assets/DeepDiveOverview.docx" download="NavigatorIQ_Deep_Dive_Overview.docx" style={{ color: "#7ab4ff" }}>Download the detailed Deep Dive overview (Word)</a></p>
+        <ul style={UL}>
+          <li>Risk is a directional Z-score against each series' historical mean and standard deviation. Change the threshold and leading-indicator lookback in General Settings.</li>
+          <li>Recurrence includes elevated bucket counts, distinct episodes, duration, and peak severity. Pairs compare coincident elevated buckets; leading indicators look back over the configured number of buckets and show a non-spike baseline.</li>
+          <li>The timeline groups buckets only for display and shows per-group coverage. Comparison bars show spike and non-spike rates or pair co-occurrence with their eligible bucket counts; the charts are included in PDF reports.</li>
+          <li>Evidence quality, episode exploration, a time-held-out watchpoint evaluation and an executive summary explain the findings and their limitations. Watchpoints are not automatically created alerts or guarantees.</li>
+          <li>Expand an episode to inspect matching retained problem intervals and supported count-based exposure. Problem matching uses the latest retained affected-entity IDs, including problems that started before the episode; no match is not proof of a missed detection.</li>
+          <li>Topology lists direct relationships observed in the selected bucket only. It does not imply the same relationships existed during every historical episode. Unsupported identities, query failures, and retention limits remain explicit.</li>
+          <li>Measured exposure reuses entity-scoped additive count metrics and requests service request/failure counts where supported. Missing counts remain unknown; latency, CPU, and rates are not converted into affected users or money.</li>
+          <li>Missing data is excluded and coverage is displayed. Entity-specific and persona-wide signals are explicitly labeled; unsupported entity histories fall back to persona-wide analysis.</li>
+          <li>Correlations and pair lift are investigative leads, not proof of cause or guarantees of prediction. Consider sample sizes, missing data and multiple comparisons. User or business impact requires separate measured data.</li>
         </ul>
       </div>
     ),
@@ -353,7 +379,7 @@ const SECTIONS: HelpSection[] = [
 
         <p style={{ ...H3, marginTop: 12 }}>👤 Custom Personas</p>
         <p style={P}>
-          Add custom personas visible to all users. Each persona has an icon (emoji), label, and description. Built-in personas cannot be removed. Custom personas support their own heat metrics, configurable per-user just like built-in ones.
+          Add custom personas visible to all users. Each persona has an icon (emoji), label, and description. Built-in personas cannot be removed. Rename any persona without changing its identity. Export an individual persona as JSON, including the current user's metric configuration, thresholds, and links. Import creates a new shared persona without replacing existing personas; imported configuration is its shared starting point, and subsequent metric changes remain per-user. Click Save Changes to publish imports and renames.
         </p>
       </div>
     ),

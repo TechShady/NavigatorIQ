@@ -15,6 +15,10 @@ export interface DimensionModalProps {
   description?: string;
   firstTitle?: string;
   secondTitle?: string;
+  displayMode?: "pie" | "bars";
+  formatValue?: (value: number) => string;
+  showValues?: boolean;
+  showPercentileSelector?: boolean;
 }
 
 const GEO_COLORS     = ["#4589FF", "#23A5D0", "#3FA66C", "#A66C3F", "#8B5CF6", "#64748B", "#F59E0B", "#EC4899"];
@@ -32,7 +36,7 @@ function formatAvg(avg: number, unit?: string): string {
 
 // ─── SVG Pie Chart ────────────────────────────────────────────────────────────
 
-function PieChart({ data, title, colors, pct }: { data: DimSlice[]; title: string; colors: string[]; pct: PctOption }) {
+function PieChart({ data, title, colors, pct, showValues, formatValue }: { data: DimSlice[]; title: string; colors: string[]; pct: PctOption; showValues?: boolean; formatValue?: (value: number) => string }) {
   const [hovered, setHovered] = useState<number | null>(null);
   const total = data.reduce((s, d) => s + d.value, 0);
   if (!total) return <div style={{ opacity: 0.4, fontSize: 12, textAlign: "center", padding: 32 }}>No data</div>;
@@ -96,9 +100,9 @@ function PieChart({ data, title, colors, pct }: { data: DimSlice[]; title: strin
           )}
         </svg>
         <div style={{ display: "flex", flexDirection: "column" as const, gap: 6, paddingTop: 4, flex: 1, minWidth: 0 }}>
-          {hasAvg && (
+          {(hasAvg || showValues) && (
             <div style={{ fontSize: 9, opacity: 0.4, marginBottom: 2, fontWeight: 600, letterSpacing: "0.04em" }}>
-              {isRate ? "RATE" : pct} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; {isRate ? "SESSION SHARE" : "SHARE"}
+              {showValues ? "VALUE" : isRate ? "RATE" : pct} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; {isRate ? "SESSION SHARE" : "SHARE"}
             </div>
           )}
           {slices.map((s, i) => (
@@ -111,8 +115,8 @@ function PieChart({ data, title, colors, pct }: { data: DimSlice[]; title: strin
             >
               <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 2, background: s.color, flexShrink: 0 }} />
               <span style={{ fontSize: 11, opacity: 0.85, flex: 1, whiteSpace: "nowrap" as const, overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{s.slice.name}</span>
-              {s.slice.avg != null && (
-                <span style={{ fontSize: 10, fontWeight: 700, color: "#e8eaf0", flexShrink: 0 }}>{formatAvg(s.slice.avg, s.slice.unit)}</span>
+              {(s.slice.avg != null || showValues) && (
+                <span style={{ fontSize: 10, fontWeight: 700, color: "#e8eaf0", flexShrink: 0 }}>{showValues ? (formatValue ? formatValue(s.slice.value) : formatAvg(s.slice.value, s.slice.unit)) : s.slice.avg != null ? formatAvg(s.slice.avg, s.slice.unit) : null}</span>
               )}
               <span style={{ fontSize: 10, opacity: 0.45, fontWeight: 600, flexShrink: 0, minWidth: 30, textAlign: "right" as const }}>{s.pct.toFixed(1)}%</span>
             </div>
@@ -122,6 +126,22 @@ function PieChart({ data, title, colors, pct }: { data: DimSlice[]; title: strin
       {isRate && <div style={{ fontSize: 10, opacity: 0.55, marginTop: 10 }}>Rate = affected / total sessions. Donut size and share show total sessions, not rate.</div>}
     </div>
   );
+}
+
+function DimensionBars({ data, title, color, formatValue }: { data: DimSlice[]; title: string; color: string; formatValue?: (value: number) => string }) {
+  const maximum = Math.max(0, ...data.map(item => Math.abs(item.value)));
+  return <div>
+    <div style={{ fontSize: 10, fontWeight: 700, opacity: 0.45, textTransform: "uppercase", marginBottom: 12, letterSpacing: "0.06em" }}>{title}</div>
+    {!data.length ? <div style={{ opacity: 0.4, fontSize: 12, textAlign: "center", padding: 32 }}>No data</div> : data.map((item, index) => <div key={`${item.name}:${index}`} style={{ marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11 }}>
+        <span style={{ overflowWrap: "anywhere" }}>{item.name}</span>
+        <strong>{formatValue ? formatValue(item.value) : formatAvg(item.value, item.unit)}</strong>
+      </div>
+      <div style={{ background: "rgba(255,255,255,0.07)", height: 6, borderRadius: 3, marginTop: 4 }}>
+        <div style={{ background: color, width: maximum ? `${Math.abs(item.value) / maximum * 100}%` : "0%", height: "100%", borderRadius: 3 }} />
+      </div>
+    </div>)}
+  </div>;
 }
 
 // ─── Fallback Data ─────────────────────────────────────────────────────────────
@@ -163,7 +183,7 @@ function exportDimensionPdf(label: string, geoData: DimSlice[], browserData: Dim
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, strictData = false, description, firstTitle = "GEO breakdown (country)", secondTitle = "Browser breakdown" }: DimensionModalProps) {
+export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, strictData = false, description, firstTitle = "GEO breakdown (country)", secondTitle = "Browser breakdown", displayMode = "pie", formatValue, showValues = false, showPercentileSelector = !strictData }: DimensionModalProps) {
   const [geoData, setGeoData]         = useState<DimSlice[]>([]);
   const [browserData, setBrowserData] = useState<DimSlice[]>([]);
   const [loading, setLoading]         = useState(true);
@@ -232,7 +252,7 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           {/* Percentile selector */}
-          {!strictData && <div style={{ display: "flex", gap: 3, background: "rgba(255,255,255,0.06)", borderRadius: 8, padding: 3 }}>
+          {showPercentileSelector && <div style={{ display: "flex", gap: 3, background: "rgba(255,255,255,0.06)", borderRadius: 8, padding: 3 }}>
             {PCT_OPTIONS.map(p => (
               <button
                 key={p}
@@ -257,9 +277,9 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
           <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>{error}</div>
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1px 1fr", gap: 28, alignItems: "start" }}>
-            <PieChart data={geoData} title={firstTitle} colors={GEO_COLORS} pct={selectedPct} />
+            {displayMode === "bars" ? <DimensionBars data={geoData} title={firstTitle} color={color ?? "#4589FF"} formatValue={formatValue} /> : <PieChart data={geoData} title={firstTitle} colors={GEO_COLORS} pct={selectedPct} showValues={showValues} formatValue={formatValue} />}
             <div style={{ background: "rgba(255,255,255,0.07)", height: "100%", minHeight: 200 }} />
-            <PieChart data={browserData} title={secondTitle} colors={BROWSER_COLORS} pct={selectedPct} />
+            {displayMode === "bars" ? <DimensionBars data={browserData} title={secondTitle} color={color ?? "#4589FF"} formatValue={formatValue} /> : <PieChart data={browserData} title={secondTitle} colors={BROWSER_COLORS} pct={selectedPct} showValues={showValues} formatValue={formatValue} />}
           </div>
         )}
         <div style={{ marginTop: 20, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.06)", fontSize: 10, opacity: 0.3, textAlign: "right" }}>

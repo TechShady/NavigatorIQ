@@ -162,6 +162,14 @@ Markers live in a fixed zone above the bars so tall spikes never cover them:
 
 These markers let you instantly correlate "something spiked" with "we deployed" or "new problems opened here."
 
+### Problem Assessment
+
+When problems opened in the selected timeframe, expand **Problem Assessment** below the timeframe assessment to compare activity heat in the buckets immediately before and after each problem-opening bucket. The summary counts buckets with higher, lower, unchanged, or unavailable heat comparisons; each row also shows how many problems opened in that bucket. A comparison is unavailable when a neighboring heat score is missing or the timeline lengths differ.
+
+The final incomplete heat bucket is excluded. The comparison assumes the problem and heat timelines align; equal lengths alone do not guarantee this. These timeframe-wide comparisons are investigation leads, not proof of cause or individual problem impact; a higher Z-score does not necessarily mean worse health.
+
+In **Problem Assessment** and **Deployment Assessment**, select a bucket row to open the same **Bucket Diagnosis** as the heat strip. Rows show the before, bucket, and after heat scores and the change between before and after. Rows cannot be opened when the timelines have different lengths or the corresponding heat bucket is unavailable, including the final incomplete bucket. Deployment heat changes are associations, not proof of cause or health impact.
+
 ### Interacting with the heat strip
 
 | Action | Result |
@@ -216,6 +224,10 @@ The assessment panel lists every monitored metric for the current persona with a
 | 🟡 **Warning** | Metric is between the warning and critical threshold |
 | 🟢 **Healthy** | Metric is below the warning threshold |
 | ⬜ **No Data** | Query returned no results for this window |
+
+The overall health score defaults to **red 0–60**, **yellow 61–80**, and **green 81–100**. Change where yellow and green start under **Settings → General → Overall health score ranges**; the ranges apply to all personas for your user and do not change individual metric thresholds.
+
+The persona picker assesses each persona using its own configured metrics and thresholds. It runs additional metric queries for other personas. A spinner means the assessment is loading; an exclamation mark means it is unavailable. Select the persona card to see the reason.
 
 ### Assessment actions
 
@@ -321,6 +333,25 @@ A **Rate near 100%** means Metric B is elevated in nearly all buckets where Metr
 
 **Active Davis Problems** *(shown when present)* — Davis Problems open during the timeframe, listed at the bottom as contextual reference.
 
+### Deep Dive
+
+Open **Deep Dive** from Activity Heat or a Follow the Red row. Activity Heat offers up to four qualifying spike tabs, one per distinct elevated episode, ordered by peak severity; fewer episodes produce fewer tabs. The main-page pill keeps its microscope symbol; Follow the Red uses a text-only pill. The analysis uses the current bucket resolution and a history window scaled to the selected timeframe (1–30 days), with a processing spinner. It includes recurrence, leading indicators, metric pairs, confidence intervals where supported, and chronological held-out watchpoint evaluation.
+
+On Activity Heat, select **All-Bucket Patterns** below the spike tabs to examine persona-wide history even when no spike qualifies. It ranks recurring non-traffic signals and all non-traffic pairs across the history, and compares leading indicators (including traffic) with non-spike buckets. Expand a recurring signal for an executive summary of its recurrence, selected-timeframe coverage, observed precursor and later-period validation. The report shows metric scopes, valid and comparable bucket counts, selected-timeframe context for overlapping history buckets, failed series, and later-period validation where sufficient data exists. Pair lift and leading indicators are associations, not proof of cause or prediction guarantees; consider sample size, missing data and multiple comparisons.
+
+The optional **Run dimension scan** button examines Follow the Red dimensions independently over the same history. It selects at most 25 values per metric and dimension, ranked by the whole-window aggregate (lowest first for lower-is-worse metrics); rare recurring values can therefore be missed. Frontend discovery excludes non-positive aggregate values, and configured DQL row queries may impose their own filters or limits. The report identifies truncation, unavailable histories and excluded metrics, and shows each selected row's elevated/valid buckets, episodes, longest run and coverage. Where units and thresholds are supported, it also reports buckets meeting the configured warning threshold, so sustained high values are not hidden by a flat relative baseline. Missing buckets are not normal buckets and split episodes. Grouped histories reduce repeated queries; configured row histories may require a separate query per row. The scan can consume substantial Grail resources and can be cancelled; in-flight queries may finish.
+
+For the strongest supported row in each metric/dimension section (at least 20 valid and three elevated buckets, with two episodes or three consecutive elevated buckets), the scan compares compatible scoped metrics, leading indicators, all-history pairs, pair precursors and a held-out watchpoint where supported. It prefers relative-risk rows and falls back to warning-threshold recurrence when none qualifies; indicators and pairs always use relative-risk scores. It does not combine persona-wide signals with row-scoped evidence or infer common identity from custom DQL rows. For supported frontend event measurements with verified units and a configured warning threshold, the configured chart dimensions show independent distributions of events meeting that threshold in the selected type of elevated buckets, alongside the remaining valid-buckets baseline. Missing metric samples are excluded, missing chart dimensions are counted as unclassified, and fewer than 20 affected events are not interpreted as shares. Ratios, aggregate counts and unsupported thresholds are not converted into affected-event counts. Row selection uses the full history, so even held-out indicator results require independent verification; none of these associations establishes causation.
+
+- **Evidence quality:** leading indicators include support across eligible episode starts, in addition to bucket-based comparisons. Starts at the history boundary or immediately after missing primary data are not treated as known onsets.
+- **Episode explorer:** episodes are ordered by peak severity. Expand an episode to see problem interval matches, measured count exposure and coverage. The initial ten can be expanded to the full list.
+- **Problem overlap:** matching uses the exact selected classic entity ID and the latest retained problem snapshot. The search starts 60 days before the 30-day history and runs through query time, so earlier-starting and ongoing problems can overlap episodes. Missing matches do not establish detection gaps: retention, permissions, search boundaries and changing affected-entity attribution can hide evidence.
+- **Topology context:** direct relationships are queried for the selected bucket, with explicit direction and IDs. They are not assumed to describe all historical episodes, and related-entity metrics are not automatically added to correlations. Unknown identities and errors remain visible.
+- **Measured exposure:** entity-scoped additive count metrics are totaled during elevated primary buckets. Services additionally request request and failed-request counts. Coverage is shown for every total; missing values are not zero. Request counts describe exposure, not unique users or failures caused by the spike. Rates, latency and resource usage are not converted into business loss.
+- **Executive summary:** immediately before Recommended Next Step, a plain-language synthesis covers recurrence, leading signals, pairs, confidence, retained problems, topology, measured exposure and limitations. Associations are not causation or prediction guarantees.
+
+Use **PDF** to print the current spike or All-Bucket Patterns report; spike reports include charts and the executive summary. Help includes a downloadable **Deep Dive overview (Word)** describing the spike calculations and limitations. Optional query failures do not hide the rest of the report.
+
 ---
 
 ## 10. Hotness Calendar
@@ -408,7 +439,7 @@ Compare models and validate projections against observed outcomes. A good fit to
 
 Hotness Forecast offers analysis periods of **7, 14, 30, 60, or 90 days** and forecast horizons of **7, 14, or 30 days**. Click **Apply** after changing periods. Its **PDF** button opens a printable report with the chart, applied model and periods, confidence, and forecast peak. Export is unavailable with pending changes, while loading, on error, or without sufficient data. Allow pop-ups and use the print dialog to save as PDF.
 
-The per-row metric Forecast has its own analysis-period, datapoint-interval, and horizon controls, six models, and a printable PDF. Apply changed settings before interpreting the result.
+The per-row metric Forecast has its own analysis-period, datapoint-interval, and horizon controls, six models, and a printable PDF. **Bucket offset** excludes the last 1–5 returned buckets from the model and confidence calculation, which can help avoid incomplete recent data; **None** keeps all buckets. The forecast starts after the last included bucket and extends through the excluded interval to the selected horizon. Apply changed settings before interpreting the result. If fewer than two historical points remain, reduce the offset or choose a longer analysis period.
 
 ---
 
@@ -510,14 +541,14 @@ This groups error counts by service name in the drill-down view.
 Dimensions: frontend.name, page.name
 Label: by App & Page
 ```
-This groups frontend metrics by application name and page name, showing which app and page combination has the worst performance.
+This shows separate sections for application names and page names. Each page is aggregated across applications, rather than combined with an application.
 
 **Example 3: Custom entity fields**
 ```
 Dimensions: entityName(dt.entity.host), host.os
 Label: by Host & OS
 ```
-Groups by host name and operating system.
+Shows separate host and operating-system sections.
 
 #### Dimension presets
 
@@ -525,10 +556,18 @@ For common metrics, NavigatorIQ includes pre-configured dimension splits. When y
 
 #### How dimensions affect drill-down
 
-- When you open the **Follow the Red** modal for a metric, the query groups data by your configured dimensions
-- Each row in the drill-down table represents one combination of your selected dimensions
-- **Top entities** are sorted by the metric value, so you see the most impactful groups first
-- Clicking a row may open additional diagnostic panels depending on the metric type
+- For standard metrics, Follow the Red runs a separate query and displays a separate section for each configured dimension.
+- Each row represents one value of that section's dimension, aggregated independently of the other configured dimensions.
+- Rows are sorted by metric value within each section. Available diagnostic panels use the selected dimension value.
+- Custom drill-down DQL keeps the grouping defined by its query; it is not automatically split into sections.
+
+#### Dimension popup charts
+
+Under **Settings → Heat Metrics → Follow the Red — Dimension Split**, use **Dimension popup charts** to configure the two chart fields and their optional display labels for a standard metric. These fields control the charts opened by a row's **Dimension** button; they are separate from the dimensions that form the Follow the Red sections.
+
+For frontend metrics, chart fields must exist on `user.events`. The defaults are Country (`geo.country.iso_code`) and Browser (`browser.name`). The charts show event-count shares for the selected row over the last seven days, with the percentile selector retained for applicable values.
+
+For the built-in service request metrics, the defaults are Endpoint (`endpoint.name`) and HTTP method (`http.request.method`); for host CPU and memory they are Host (`host.name`) and Host group (`dt.host_group.id`). A host-scoped row may have just one value per chart. These fields depend on the available telemetry and may return no data. For other standard metrics, enter both fields as dimensions available on the metric. The charts use the selected row and timeframe. Sum metrics show shares of the displayed top eight values; averages and ratios show metric values as bars. An unavailable or invalid field produces an error instead of sample data. Custom DQL metrics continue to use their per-row dimension DQL and labels described below.
 
 #### Dynamic FTR app links
 
@@ -683,6 +722,8 @@ Add a persona visible to all users:
 - **Description** — shown in the persona picker to explain who this persona is for
 
 Once created, each user can independently configure heat metrics, thresholds, and **dimension splits** for a custom persona in their Personal settings.
+
+Use **Settings → All Users → Personas** to rename a built-in or custom persona, or export one persona to a JSON file. Exports include the current user's metrics, thresholds, and links, including unsaved edits. Importing creates a new shared persona without replacing existing personas; an imported built-in persona retains its built-in assessment behavior. The imported configuration is the shared starting point, while subsequent personal metric changes remain per-user. Save changes to publish imports or renames.
 
 #### Setting up dimensions for custom personas
 

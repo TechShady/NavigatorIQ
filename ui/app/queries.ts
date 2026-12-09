@@ -17,31 +17,230 @@ import type {
 
 // ─── DQL Query Builders ────────────────────────────────────────────────────
 
-export function buildEntityBreakdownQuery(metricKey: string, entityField: string, from: string, to: string, scale: number, dimensions?: string): string {
+export function followTheRedDimensions(dimensions: string | undefined, defaults: string[]): string[] {
   const fields = dimensions?.trim() ? dimensions.split(",").map(dimension => {
     const field = dimension.trim();
     return /^entityName\((dt\.entity\.[\w.]+)\)$/.exec(field)?.[1] ?? field;
-  }) : [entityField];
+  }) : defaults;
   if (fields.some(field => !/^[a-zA-Z_][\w]*(?:\.[\w-]+)*$/.test(field))) {
     throw new Error("Follow the Red dimensions must be metric field names (for example, dt.entity.service).");
   }
-  const entity = fields.find(field => field === entityField);
-  const names = fields.map(field => field.startsWith("dt.entity.")
+  return [...new Set(fields)];
+}
+
+export function dimensionMetricKey(value: string): string {
+  if (!/^[a-zA-Z_]\w*(?:\.[\w-]+)*$/.test(value)) throw new Error("Invalid metric key for dimension breakdown.");
+  return value.includes("-") ? `\`${value}\`` : value;
+}
+
+export function buildEntityBreakdownQuery(metricKey: string, entityField: string, from: string, to: string, scale: number, dimension?: string, metric?: HeatMetricConfig): string {
+  const fields = followTheRedDimensions(dimension, [entityField]);
+  if (fields.length !== 1)
+    throw new Error("A Follow the Red query must group by one dimension.");
+  const [field] = fields;
+  const name = field.startsWith("dt.entity.")
     ? `coalesce(entityName(${field}), toString(${field}), "Unknown")`
-    : `coalesce(toString(${field}), "Unknown")`);
+    : `toString(${field})`;
   const ratio = metricKey === "dt.service.request.failure_rate";
+  const configuredRatio = metric?.type === "ratio" && metric.denominatorKey;
+  if (metric?.type === "ratio" && !metric.denominatorKey) throw new Error("A denominator metric is required for a ratio breakdown.");
   const count = ["dt.service.request.failure_count", "dt.service.request.count"].includes(metricKey);
+  const key = dimensionMetricKey(metricKey);
   const aggregation = ratio
     ? "failures=sum(dt.service.request.failure_count, scalar:true, default:0), requests=sum(dt.service.request.count, scalar:true)"
-    : count ? `val=sum(${metricKey}, scalar:true)` : `val=avg(${metricKey}, scalar:true)`;
-  const value = ratio ? "if(requests > 0, failures * 100.0 / requests)" : scale === 1 ? "val" : `val * ${scale}`;
-  const displayName = names.length === 1 ? names[0] : `concat(${names.join(', " / ", ')})`;
-  return `timeseries ${aggregation}, from:${from}, to:${to}, by:{${fields.join(", ")}}
+    : configuredRatio
+    ? `failures=${metric.aggregation}(${dimensionMetricKey(metric.metricKey)}, scalar:true), requests=${metric.aggregation}(${dimensionMetricKey(configuredRatio)}, scalar:true)`
+    : `val=${metric?.aggregation ?? (count ? "sum" : "avg")}(${key}, scalar:true)`;
+  const value = ratio || configuredRatio ? "if(requests > 0, failures * 100.0 / requests)" : scale === 1 ? "val" : `val * ${scale}`;
+  return `timeseries ${aggregation}, from:${from}, to:${to}, by:{${field}}
+| filter isNotNull(${field})
 | fieldsAdd avg=${value}
 | filter isNotNull(avg)
 | sort avg desc
 | limit 10
-| fields entityId=${entity ? `toString(${entity})` : '""'}, displayName=${displayName}, avg`;
+| fields entityId=${field === entityField ? `toString(${field})` : '""'}, dimensionValue=toString(${field}), displayName=${name}, avg`;
+}
+
+export function buildMetricDimensionQuery(metric: HeatMetricConfig, rowField: string, rowValue: string, chartField: string, from: string, to: string, scale: number): string {
+  const field = (value: string) => {
+    const parsed = followTheRedDimensions(value, []);
+    if (parsed.length !== 1) throw new Error("Each chart requires one metric dimension field.");
+    return parsed[0];
+  };
+  const row = field(rowField);
+  const chart = field(chartField);
+  if (!Number.isFinite(scale)) throw new Error("Invalid metric scale for dimension breakdown.");
+  const ratio = metric.type === "ratio";
+  if (ratio && !metric.denominatorKey) throw new Error("A denominator metric is required for a ratio breakdown.");
+  const numerator = dimensionMetricKey(metric.metricKey);
+  const denominator = metric.denominatorKey ? dimensionMetricKey(metric.denominatorKey) : undefined;
+  const aggregation = ratio && denominator
+    ? `numerator=${metric.aggregation}(${numerator}, scalar:true), denominator=${metric.aggregation}(${denominator}, scalar:true)`
+    : `value=${metric.aggregation}(${numerator}, scalar:true)`;
+  const value = ratio ? "if(denominator > 0, numerator * 100.0 / denominator)" : scale === 1 ? "value" : `value * ${scale}`;
+  const name = chart.startsWith("dt.entity.")
+    ? `coalesce(entityName(${chart}), toString(${chart}))`
+    : `toString(${chart})`;
+  return [
+    `timeseries ${aggregation}, from:${from}, to:${to}, by:{${[...new Set([row, chart])].join(", ")}}`,
+    `| filter isNotNull(${chart}) and toString(${row}) == ${JSON.stringify(rowValue)}`,
+    ...(ratio || scale !== 1 ? [`| fieldsAdd value=${value}`] : []),
+    `| filter isNotNull(value)`,
+    `| fields name=${name}, value`,
+    `| sort value desc`,
+    `| limit 8`,
+  ].join("\n");
+}
+
+function dimensionNumber(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()))) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+export function parseFrontendDimensionRecords(records: Record<string, unknown>[], unit?: string): { name: string; value: number; avg?: number; unit?: string }[] {
+  return records.map(record => {
+    const count = dimensionNumber(record.count);
+    const avg = record.avgVal == null ? undefined : dimensionNumber(record.avgVal);
+    if (typeof record.name !== "string" || count === undefined || count < 0 || !Number.isSafeInteger(count)
+      || (record.avgVal != null && avg === undefined)) throw new Error("Invalid frontend dimension data returned.");
+    return { name: record.name, value: count, avg, unit };
+  });
+}
+
+export function parseMetricDimensionRecords(records: Record<string, unknown>[], additive: boolean): { name: string; value: number }[] {
+  return records.map(record => {
+    const value = dimensionNumber(record.value);
+    if (typeof record.name !== "string" || value === undefined)
+      throw new Error("Dimension query returned an invalid name or metric value.");
+    if (additive && value < 0) throw new Error("Negative metric values cannot be displayed as pie shares.");
+    return { name: record.name, value };
+  });
+}
+
+const FRONTEND_CLEAN_PAGE = `arrayElement(splitString(arrayElement(splitString(coalesce(page.name, ""), ";"), 0), "?"), 0)`;
+const FRONTEND_FIELDS: Record<string, string> = {
+  "dt.frontend.web.page.largest_contentful_paint": "web_vitals.largest_contentful_paint",
+  "dt.frontend.web.page.first_contentful_paint": "web_vitals.first_contentful_paint",
+  "dt.frontend.web.page.interaction_to_next_paint": "web_vitals.interaction_to_next_paint",
+  "dt.frontend.web.navigation.time_to_first_byte": "web_vitals.time_to_first_byte",
+  "dt.frontend.user_action.duration": "duration",
+  "dt.frontend.web.page.cumulative_layout_shift": "web_vitals.cumulative_layout_shift",
+  "dt.rum.useraction.largest_contentful_paint": "web_vitals.largest_contentful_paint",
+  "dt.rum.useraction.time_to_first_byte": "web_vitals.time_to_first_byte",
+  "dt.rum.useraction.interaction_to_next_paint": "web_vitals.interaction_to_next_paint",
+  "dt.rum.useraction.duration": "duration",
+};
+const FRONTEND_ERRORS = `coalesce(error.csp_violation_count, 0) + coalesce(error.exception_count, 0) + coalesce(error.http_4xx_count, 0) + coalesce(error.http_5xx_count, 0) + coalesce(error.http_other_count, 0)`;
+
+export function frontendDimensionExpression(dimension: string): string {
+  const fields = followTheRedDimensions(dimension, []);
+  if (fields.length !== 1 || fields[0] !== dimension) throw new Error("A frontend query must use one validated dimension field.");
+  const [field] = fields;
+  return field === "page.name" ? FRONTEND_CLEAN_PAGE : field;
+}
+
+function frontendMetricParts(metricKey: string, metricLabel: string): { filters: string[]; aggregation: string; value: string } {
+  const label = metricLabel.toLowerCase();
+  const rate = metricKey === "dt.rum.error.count" || (label.includes("error") && label.includes("rate"));
+  const count = (metricKey === "dt.frontend.error.count" || metricKey === "dt.rum.error.count") && !rate;
+  if (rate || count) return {
+    filters: [`| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings`, `| fieldsAdd __e = ${FRONTEND_ERRORS}`],
+    aggregation: rate ? "errors=countIf(__e > 0), sessions=count()" : "value=sum(__e), sessions=count()",
+    value: rate ? "if(sessions > 0, errors * 100.0 / sessions)" : "value",
+  };
+  const field = FRONTEND_FIELDS[metricKey];
+  if (!field) throw new Error(`Frontend breakdown is not supported for ${metricKey}.`);
+  const cls = field === "web_vitals.cumulative_layout_shift";
+  const duration = field === "duration";
+  return {
+    filters: [
+      `| filter isNotNull(${field})`,
+      ...(duration ? [`| filter isNotNull(web_vitals.largest_contentful_paint) and isFalseOrNull(characteristics.has_page_summary)`] : []),
+      ...(cls ? [] : [`| fieldsAdd __sample = toLong(${field})`]),
+    ],
+    aggregation: `value=percentile(${cls ? field : "__sample"}, 75), sessions=count()`,
+    value: cls ? "value" : `value / ${duration ? 10000000 : 1000000}`,
+  };
+}
+
+export function buildFrontendBreakdownQuery(metricKey: string, metricLabel: string, dimension: string, from: string, to: string): string {
+  const expression = `toString(${frontendDimensionExpression(dimension)})`;
+  const parts = frontendMetricParts(metricKey, metricLabel);
+  const entity = dimension === "frontend.name";
+  return [
+    `fetch user.events, from:${from}, to:${to}, samplingRatio: 1, scanLimitGBytes: 500`,
+    `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
+    `| filter isNotNull(${dimension})`,
+    ...parts.filters,
+    `| summarize ${parts.aggregation}${entity ? ", frontendEntityId=takeAny(toString(dt.smartscape.frontend)), frontendCount=countDistinct(dt.smartscape.frontend), missingFrontend=countIf(isNull(dt.smartscape.frontend))" : ""}, by:{displayName=${expression}}`,
+    `| fieldsAdd avg=${parts.value}`,
+    `| filter isNotNull(avg) and avg > 0`,
+    `| sort avg desc`,
+    `| limit 10`,
+    `| fields entityId=${entity ? 'if(frontendCount == 1 and missingFrontend == 0, coalesce(frontendEntityId, ""), else:"")' : '""'}, dimensionValue=displayName, displayName, avg, sessions`,
+  ].join("\n");
+}
+
+export function buildFrontendHistoryQuery(metricKey: string, metricLabel: string, dimension: string, dimensionValue: string, from: string, to: string, interval: string): string {
+  const expression = `toString(${frontendDimensionExpression(dimension)})`;
+  const parts = frontendMetricParts(metricKey, metricLabel);
+  const value = parts.value.replace(/\b(errors|sessions|value)\b/g, "$1[]");
+  const timestamp = (input: string) => input.startsWith('"') ? `toTimestamp(${input})` : input;
+  return [
+    `fetch user.events, from:${from}, to:${to}, samplingRatio: 1, scanLimitGBytes: 500`,
+    `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
+    `| filter isNotNull(${dimension}) and ${expression} == ${JSON.stringify(dimensionValue)}`,
+    ...parts.filters,
+    `| makeTimeseries ${parts.aggregation}, from:${timestamp(from)}, to:${timestamp(to)}, interval:${interval}`,
+    ...(value === "value[]" ? [] : [`| fieldsAdd value=${value}`]),
+    `| fields timeframe, value`,
+  ].join("\n");
+}
+
+export function buildFrontendGroupedHistoryQuery(metricKey: string, metricLabel: string, dimension: string, values: string[], from: string, to: string, interval: string): string {
+  if (!values.length) throw new Error("At least one dimension value is required.");
+  const expression = `toString(${frontendDimensionExpression(dimension)})`;
+  const parts = frontendMetricParts(metricKey, metricLabel);
+  const value = parts.value.replace(/\b(errors|sessions|value)\b/g, "$1[]");
+  const timestamp = (input: string) => input.startsWith('"') ? `toTimestamp(${input})` : input;
+  return [
+    `fetch user.events, from:${from}, to:${to}, samplingRatio: 1, scanLimitGBytes: 500`,
+    `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
+    `| filter isNotNull(${dimension}) and in(${expression}, array(${values.map(value => JSON.stringify(value)).join(", ")}))`,
+    ...parts.filters,
+    `| makeTimeseries ${parts.aggregation}, by:{dimensionValue=${expression}}, from:${timestamp(from)}, to:${timestamp(to)}, interval:${interval}`,
+    ...(value === "value[]" ? [] : [`| fieldsAdd value=${value}`]),
+    `| fields dimensionValue, timeframe, value`,
+  ].join("\n");
+}
+
+export function buildFrontendAffectedHistoryQuery(metric: HeatMetricConfig, rowField: string, rowValue: string, chartField: string, from: string, to: string, interval: string): string {
+  const field = FRONTEND_FIELDS[metric.metricKey];
+  const cls = field === "web_vitals.cumulative_layout_shift";
+  const duration = field === "duration";
+  const expectedUnit = cls ? "cls" : duration ? "ms" : "µs->ms";
+  if (!field || metric.type === "ratio" || metric.thresholdBucketHours || metric.displayUnit !== expectedUnit
+    || !Number.isFinite(metric.warningThreshold)) {
+    throw new Error("An event-level warning threshold with verified units is unavailable for this metric.");
+  }
+  const parts = frontendMetricParts(metric.metricKey, metric.label);
+  const row = frontendDimensionExpression(rowField);
+  const chart = frontendDimensionExpression(chartField);
+  const sample = cls ? field : "__sample";
+  const value = cls ? `toDouble(${sample})` : `toDouble(${sample}) / 1000000.0`;
+  const inverted = metric.criticalThreshold !== undefined && metric.warningThreshold! > metric.criticalThreshold;
+  const timestamp = (input: string) => input.startsWith('"') ? `toTimestamp(${input})` : input;
+  return [
+    `fetch user.events, from:${from}, to:${to}, samplingRatio: 1, scanLimitGBytes: 500`,
+    `| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)`,
+    `| filter isNotNull(${rowField}) and toString(${row}) == ${JSON.stringify(rowValue)}`,
+    ...parts.filters,
+    `| filter isNotNull(${sample})`,
+    `| fieldsAdd __dimension=toString(${chart})`,
+    `| makeTimeseries total=count(default:0), affected=countIf(${value} ${inverted ? "<=" : ">="} ${metric.warningThreshold}, default:0), by:{name=coalesce(__dimension, "Unknown"), unclassified=isNull(__dimension)}, from:${timestamp(from)}, to:${timestamp(to)}, interval:${interval}`,
+    `| limit 501`,
+  ].join("\n");
 }
 
 export function serviceHealthQuery(from: string, to: string, interval = "auto"): string {
