@@ -1358,27 +1358,6 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   return (
     <div>
       {isPartial && <div role="status" style={{ fontSize: 12, marginBottom: 10, color: "#C9D8F0" }}>Showing available metrics. Assessment and heat scores may change as remaining queries finish.</div>}
-      <section style={{ padding: 16, marginBottom: 16, background: "rgba(69,137,255,0.07)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 8, color: "#e8eeff" }}>
-        <strong>Investigate next</strong>
-        <div style={{ fontSize: 12, marginTop: 4 }}>Ranked by assessment severity, then supported All-Bucket Patterns episode counts, displayed buckets at or above {deepDiveRiskZ}σ, and peak score. History needs at least 20 valid buckets and 75% coverage to influence rank. Impact is not inferred. No additional scans are run.</div>
-        {!priorities.length ? <div style={{ marginTop: 8 }}>No critical or warning findings are available for this timeframe.</div> : priorities.map(({ item, bucketIndex, peakZ, elevatedBuckets, displayedBuckets, history }, index) => {
-          const matches = heatMetrics?.filter(value => value.label === item.metricLabel) ?? [];
-          const metric = matches.length === 1 ? matches[0] : undefined;
-          return <div key={`${item.title}:${index}`} style={{ marginTop: 10, padding: 12, background: "rgba(255,255,255,0.04)", borderRadius: 6 }}>
-            <strong>{index + 1}. {item.title}</strong> · {item.severity === "red" ? "Critical" : "Warning"}
-            {displayedBuckets > 0 && <div>{elevatedBuckets}/{displayedBuckets} displayed buckets at or above {deepDiveRiskZ}σ · peak {peakZ?.toFixed(2)}σ. Displayed buckets are not a data-coverage measure.</div>}
-            {history ? <div>All-Bucket Patterns: {history.episodes} episodes, {history.elevated}/{history.valid} valid buckets elevated, {history.valid}/{history.total} covered · {history.scope}.{!historySupportsRanking(history) && " Insufficient historical coverage for ranking."}</div>
-              : <div>Historical recurrence is unavailable for this finding; run or review All-Bucket Patterns for details.</div>}
-            <div>{item.detail}</div>
-            {item.recommendation && <div><strong>Suggested next step:</strong> {item.recommendation}</div>}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-              {bucketIndex !== undefined && <AppButton label={`Open bucket ${bucketIndex + 1}`} onClick={() => handleSelectBucket(bucketIndex)} color="#4589FF" />}
-              {bucketIndex !== undefined && metric && <AppButton label="Open Deep Dive" onClick={() => { setPriorityCandidate({ metric, bucketIndex, score: peakZ ?? 0 }); setDeepDiveOpen(true); }} color="#4589FF" />}
-              {item.builtinAppPath && <AppButton label={item.builtinAppLabel ?? "Open App"} onClick={() => window.open(`${getEnvironmentUrl()}/ui/apps/${item.builtinAppPath}`, "_blank", "noopener,noreferrer")} color="#4589FF" />}
-            </div>
-          </div>;
-        })}
-      </section>
       <SectionHeader title="Activity & Spikes" description="Spot unusual intervals and investigate what drove them." expanded={activityOpen} controls={activityId} onToggle={() => setActivityOpen(v => !v)} />
       <div id={activityId} hidden={!activityOpen}>
       {/* IQ Banner */}
@@ -1439,6 +1418,27 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
         }
       />
       <div id={timeframeId} hidden={!timeframeOpen}>
+      <section style={{ padding: 16, marginBottom: 16, background: "rgba(69,137,255,0.07)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 8, color: "#e8eeff" }}>
+        <strong>Investigate next</strong>
+        <div style={{ fontSize: 12, marginTop: 4 }}>Ranked by assessment severity, then supported All-Bucket Patterns episode counts, displayed buckets at or above {deepDiveRiskZ}σ, and peak score. History needs at least 20 valid buckets and 75% coverage to influence rank. Impact is not inferred. No additional scans are run.</div>
+        {!priorities.length ? <div style={{ marginTop: 8 }}>No critical or warning findings are available for this timeframe.</div> : priorities.map(({ item, bucketIndex, peakZ, elevatedBuckets, displayedBuckets, history }, index) => {
+          const matches = heatMetrics?.filter(value => value.label === item.metricLabel) ?? [];
+          const metric = matches.length === 1 ? matches[0] : undefined;
+          return <div key={`${item.title}:${index}`} style={{ marginTop: 10, padding: 12, background: "rgba(255,255,255,0.04)", borderRadius: 6 }}>
+            <strong>{index + 1}. {item.title}</strong> · {item.severity === "red" ? "Critical" : "Warning"}
+            {displayedBuckets > 0 && <div>{elevatedBuckets}/{displayedBuckets} displayed buckets at or above {deepDiveRiskZ}σ · peak {peakZ?.toFixed(2)}σ. Displayed buckets are not a data-coverage measure.</div>}
+            {history ? <div>All-Bucket Patterns: {history.episodes} episodes, {history.elevated}/{history.valid} valid buckets elevated, {history.valid}/{history.total} covered · {history.scope}.{!historySupportsRanking(history) && " Insufficient historical coverage for ranking."}</div>
+              : <div>Historical recurrence is unavailable for this finding; run or review All-Bucket Patterns for details.</div>}
+            <div>{item.detail}</div>
+            {item.recommendation && <div><strong>Suggested next step:</strong> {item.recommendation}</div>}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+              {bucketIndex !== undefined && <AppButton label={`Open bucket ${bucketIndex + 1}`} onClick={() => handleSelectBucket(bucketIndex)} color="#4589FF" />}
+              {bucketIndex !== undefined && metric && <AppButton label="Open Deep Dive" onClick={() => { setPriorityCandidate({ metric, bucketIndex, score: peakZ ?? 0 }); setDeepDiveOpen(true); }} color="#4589FF" />}
+              {item.builtinAppPath && <AppButton label={item.builtinAppLabel ?? "Open App"} onClick={() => window.open(`${getEnvironmentUrl()}/ui/apps/${item.builtinAppPath}`, "_blank", "noopener,noreferrer")} color="#4589FF" />}
+            </div>
+          </div>;
+        })}
+      </section>
       {/* Narrative */}
       {assessment.narrative && <TypewriterNarrative text={assessment.narrative} />}
 

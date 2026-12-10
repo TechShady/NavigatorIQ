@@ -83,11 +83,18 @@ test("assessment rows open the matching heat bucket and disable unavailable inte
     };
     await act(async () => root.render(React.createElement(loaded.exports.AssessmentPanel, { ...props, assessment: rankedAssessment, heatMetrics: [latency] })));
     assert.match(document.body.textContent, /Investigate next.*Latency critical.*2\/4 displayed buckets.*Review requests/s);
+    const timeframe = document.getElementById(button("Timeframe Assessment").getAttribute("aria-controls"));
+    assert.ok(timeframe.contains(button("Open bucket 3")));
+    assert.equal(timeframe.hidden, true);
+    await act(async () => button("Timeframe Assessment").click());
+    assert.equal(timeframe.hidden, false);
     await act(async () => button("Open bucket 3").click());
     assert.match(document.body.textContent, /Bucket 3 · Why is this hot/);
     await act(async () => button("Open Deep Dive").click());
     assert.equal(deepDiveProps.candidates[0].metric, latency);
     assert.equal(deepDiveProps.candidates[0].bucketIndex, 2);
+    await act(async () => button("Timeframe Assessment").click());
+    assert.equal(timeframe.hidden, true);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

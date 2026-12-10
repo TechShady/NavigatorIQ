@@ -3,7 +3,7 @@
   "environmentUrl": "https://guu84124.apps.dynatrace.com",
   "app": {
     "name": "NavigatorIQ Launcher",
-    "version": "0.4.163",
+    "version": "0.4.164",
     "icon": "icon.svg",
     "description": "Persona-driven operational intelligence for Dynatrace (community app)",
     "id": "my.navigator.iq.app",
@@ -19,6 +19,7 @@
       { "name": "storage:entities:read", "comment": "read entity data" },
       { "name": "storage:smartscape:read", "comment": "read smartscape nodes (K8S entities)" },
       { "name": "storage:events:read", "comment": "read Davis problems and events" },
+      { "name": "storage:bizevents:read", "comment": "read business events for custom DQL metrics" },
       { "name": "storage:spans:read", "comment": "read distributed traces" },
       { "name": "storage:system:read", "comment": "read system data" },
       { "name": "storage:security:read", "comment": "read security data" },
