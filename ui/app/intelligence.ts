@@ -27,17 +27,18 @@ export function healthSeverity(score: number, thresholds = DEFAULT_HEALTH_SCORE_
 
 // ─── Heat / Z-score computation ────────────────────────────────────────────
 
-export function computeHeat(timelines: number[][]): number[] {
-  const nonEmpty = timelines.filter((t) => t.length > 1);
+export function computeHeat(timelines: number[][], include?: (timelineIndex: number, bucketIndex: number) => boolean): number[] {
+  const nonEmpty = timelines.map((timeline, index) => ({ timeline, index })).filter(({ timeline }) => timeline.length > 1);
   if (nonEmpty.length === 0) return [];
   // Drop the last bucket — it's always partially filled (incomplete sessions/transactions)
   // and generates false spikes. Mean/std are computed on the trimmed set too so the
   // dropped bucket doesn't skew the baseline.
-  const trimmed = nonEmpty.map((t) => t.slice(0, -1));
-  const len = Math.max(...trimmed.map((t) => t.length));
+  const trimmed = nonEmpty.map(({ timeline, index }) => ({ timeline: timeline.slice(0, -1), index }));
+  const len = Math.max(...trimmed.map(({ timeline }) => timeline.length));
   return Array.from({ length: len }, (_, i) => {
     let maxZ = 0;
-    for (const tl of trimmed) {
+    for (const { timeline: tl, index } of trimmed) {
+      if (include && !include(index, i)) continue;
       const mean = tl.reduce((a, b) => a + b, 0) / tl.length;
       const std = Math.max(
         Math.sqrt(tl.reduce((a, b) => a + (b - mean) ** 2, 0) / tl.length),
@@ -56,7 +57,7 @@ function zToLevel(z: number): HeatBucketDetail["level"] {
   return z >= 2.5 ? "spike" : z >= 1.5 ? "warm" : z >= 0.75 ? "elevated" : "normal";
 }
 
-interface MetricDef { label: string; timeline: number[]; isTraffic?: boolean; inverted?: boolean; fmt: (v: number) => string; metricKey?: string; exploreAppPath?: string }
+interface MetricDef { label: string; timeline: number[]; isTraffic?: boolean; inverted?: boolean; fmt: (v: number) => string; metricKey?: string; exploreAppPath?: string; timeframe?: { startMs: number; endMs: number } }
 
 function buildBucketDetails(heatScores: number[], metrics: MetricDef[]): HeatBucketDetail[] {
   const valid = metrics.filter((m) => m.timeline.length > 1);
@@ -73,7 +74,12 @@ function buildBucketDetails(heatScores: number[], metrics: MetricDef[]): HeatBuc
     metrics: valid.map((m, mi): HeatBucketMetric => {
       const value = m.timeline[i] ?? stats[mi].mean;
       const rawZ = m.inverted ? (stats[mi].mean - value) / stats[mi].std : (value - stats[mi].mean) / stats[mi].std;
-      return { label: m.label, value, displayValue: m.fmt(value), zScore: rawZ, isTraffic: m.isTraffic, metricKey: m.metricKey, exploreAppPath: m.exploreAppPath };
+      const interval = m.timeframe ? (m.timeframe.endMs - m.timeframe.startMs) / m.timeline.length : 0;
+      const startMs = m.timeframe ? m.timeframe.startMs + i * interval : 0;
+      const bucketRange = m.timeframe && i < m.timeline.length
+        ? { from: JSON.stringify(new Date(startMs).toISOString()), to: JSON.stringify(new Date(startMs + interval).toISOString()) }
+        : undefined;
+      return { label: m.label, value, displayValue: m.fmt(value), zScore: rawZ, isTraffic: m.isTraffic, inverted: m.inverted, metricKey: m.metricKey, exploreAppPath: m.exploreAppPath, bucketRange };
     }),
   }));
 }
@@ -851,7 +857,7 @@ function assessFromBucketDetails(
 
 // ─── Main entry point ──────────────────────────────────────────────────────
 
-export interface CustomHeatMetric { label: string; timeline: number[]; isTraffic?: boolean; inverted?: boolean; fmt: (v: number) => string; metricKey?: string; exploreAppPath?: string }
+export type CustomHeatMetric = MetricDef;
 
 export function computeAssessment(
   cur: AllQueryResults,
@@ -959,7 +965,11 @@ export function computeAssessment(
     if (validCustom.length > 0) {
       // For inverted metrics (high is good), negate the timeline so low values become hot
       const heatTimelines = validCustom.map((m) => m.inverted ? m.timeline.map((v) => -v) : m.timeline);
-      heatScores = computeHeat(heatTimelines);
+      heatScores = computeHeat(heatTimelines, (index, bucketIndex) => {
+        const metric = validCustom[index];
+        const config = heatMetricConfigs?.find((item) => item.label === metric.label);
+        return !metric.inverted || config?.warningThreshold === undefined || metric.timeline[bucketIndex] <= config.warningThreshold;
+      });
       bucketDetails = buildBucketDetails(heatScores, validCustom.map((m) => ({
         label: m.label,
         timeline: m.timeline,
@@ -968,6 +978,7 @@ export function computeAssessment(
         fmt: m.fmt,
         metricKey: m.metricKey,
         exploreAppPath: m.exploreAppPath,
+        timeframe: m.timeframe,
       })));
     }
   }

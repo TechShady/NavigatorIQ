@@ -5,13 +5,16 @@ import { aggregateDqlDimensions, buildMobileErrorDetailQuery, buildMobileSession
 import { linearForecast } from "./ForecastModal";
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import { getDqlDimensions, getDqlHistory, usesMobileSessionRows } from "./DqlDrillData";
+import { useDetailQuery } from "./SegmentQueryContext";
 import type { DqlDrillContext } from "./DqlDrillData";
 import { summarizeDrillHistory } from "../drillHistory";
+import { estimateObservedConversionValue, formatObservedConversionValue } from "../conversionValue";
+import { DynatraceIntelligenceSection, INTELLIGENCE_PRINT_STYLES } from "./DynatraceIntelligence";
 
-export type MobileSessionDrill = "forecast" | "diagnose" | "baseline" | "cost" | "heatmap" | "dimension" | "impact" | "anomaly";
+export type MobileSessionDrill = "forecast" | "diagnose" | "baseline" | "heatmap" | "dimension" | "impact" | "anomaly";
 
 const titles: Record<MobileSessionDrill, string> = {
-  forecast: "Forecast", diagnose: "Diagnose", baseline: "Baseline", cost: "Cost Impact",
+  forecast: "Forecast", diagnose: "Diagnose", baseline: "Baseline",
   heatmap: "Heatmap", dimension: "Dimension", impact: "Impact", anomaly: "Anomaly",
 };
 
@@ -157,19 +160,21 @@ function Finding({ title, children }: { title: string; children: React.ReactNode
 }
 
 function DrillSegments({ context }: { context: DqlDrillContext }) {
+  const execute = useDetailQuery();
   const [result, setResult] = useState<Awaited<ReturnType<typeof getDqlDimensions>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    getDqlDimensions(context).then(records => { if (active) setResult(records); })
+    getDqlDimensions(context, execute).then(records => { if (active) setResult(records); })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); });
     return () => { active = false; };
-  }, [context]);
+  }, [context, execute]);
   function segment(dimension: "country" | "os") {
     const top = result && aggregateDqlDimensions(result, dimension)
       .filter(slice => (slice.avg ?? slice.value) > 0)
       .sort((a, b) => (b.avg ?? b.value) - (a.avg ?? a.value))[0];
-    return top ? `${top.name}: ${makeMetricFmt(top.avg === undefined ? context.metric.displayUnit : "pct")(top.avg ?? top.value)}${top.denominator != null ? ` across ${top.denominator.toLocaleString()} sessions` : ""}` : "No nonzero values reported";
+    const estimate = top?.numerator === undefined ? undefined : estimateObservedConversionValue(top.numerator, context.metric);
+    return top ? `${top.name}: ${makeMetricFmt(top.avg === undefined ? context.metric.drilldownDimensionDisplayUnit ?? context.metric.displayUnit : "pct")(top.avg ?? top.value)}${top.denominator != null ? ` across ${top.denominator.toLocaleString()} sessions` : ""}${estimate ? ` · estimated converted value ${formatObservedConversionValue(estimate)}` : ""}` : "No nonzero values reported";
   }
   if (error) return <Finding title="Segment data unavailable">{error}</Finding>;
   if (!result) return <Finding title="Selected timeframe segments">Loading…</Finding>;
@@ -184,15 +189,16 @@ function DrillSegments({ context }: { context: DqlDrillContext }) {
   }
 }
 
-function DetailedHistory({ type, context }: { type: MobileSessionDrill; context: DqlDrillContext }) {
+function DetailedHistory({ type, context, personaLabel }: { type: MobileSessionDrill; context: DqlDrillContext; personaLabel: string }) {
+  const execute = useDetailQuery();
   const [history, setHistory] = useState<Awaited<ReturnType<typeof getDqlHistory>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    getDqlHistory(context, 7, 60).then(result => { if (active) setHistory(result); })
+    getDqlHistory(context, 7, 60, execute).then(result => { if (active) setHistory(result); })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); });
     return () => { active = false; };
-  }, [context]);
+  }, [context, execute]);
   if (error) return <div role="alert">{error}</div>;
   if (!history) return <div role="status">Loading hourly history…</div>;
   const { values, startMs, endMs, bucketMs } = history;
@@ -204,6 +210,16 @@ function DetailedHistory({ type, context }: { type: MobileSessionDrill; context:
   const latestStart = new Date(endMs - bucketMs).toLocaleString();
   const peakStart = new Date(startMs + stats.peak * bucketMs).toLocaleString();
   const direction = stats.delta > 0 ? "above" : stats.delta < 0 ? "below" : "at";
+  const intelligenceContext = [
+    `Persona: ${personaLabel}`,
+    `Selected row: ${context.row}${context.errorType !== undefined ? `; error type: ${context.errorType ?? "Unknown"}` : ""}.`,
+    `Metric: ${context.metric.label}. Selected investigation timeframe: ${context.from} to ${context.to}.`,
+    `Hourly history: ${new Date(startMs).toISOString()} to ${new Date(endMs).toISOString()}, ${values.length} buckets${usesMobileSessionRows(context) ? ", with the most recent two hours excluded for session ingestion" : ""}.`,
+    `Latest complete hour: ${fmt(stats.latest)}; prior-hour mean: ${fmt(stats.mean)}; baseline sample size: ${stats.sampleSize}; P10: ${fmt(stats.p10)}; median: ${fmt(stats.median)}; P90: ${fmt(stats.p90)}; review band: ${fmt(stats.lower)} to ${fmt(stats.upper)}.`,
+    `Peak: ${fmt(values[stats.peak])} at ${peakStart}.`,
+    "Segment, trace, deployment, problem and causal evidence are not included in this context.",
+  ].join("\n");
+  const intelligencePrompt = `Analyze this Follow the Red Diagnose investigation for the ${personaLabel} persona and selected row ${context.row}. Explain the observed ${context.metric.label} history, identify a likely root cause only when supported, and give a prioritized triage plan. Return concise Markdown with sections: Short answer, Evidence, Likely root cause, and How to triage. Clearly separate observations from hypotheses, call out missing evidence, and do not invent traces, deployments, problems, or causes.`;
   return <>
     <p>{context.metric.label} · hourly history through {new Date(endMs).toLocaleString()}.{usesMobileSessionRows(context) && " The most recent two hours are excluded to allow for session ingestion."}</p>
     <svg viewBox="0 0 600 100" width="100%" role="img" aria-label={`${context.metric.label} hourly history with historical mean and three-standard-deviation band`}>
@@ -224,10 +240,11 @@ function DetailedHistory({ type, context }: { type: MobileSessionDrill; context:
     {type !== "baseline" && <Finding title="Peak and next step">
       Peak: {fmt(values[stats.peak])} at {peakStart}. {usesMobileSessionRows(context) ? "Compare the peak against session volume and the country/OS breakdown before attributing the change to a release or app issue." : "Compare the peak with related metrics before drawing conclusions about cause."}
     </Finding>}
+    {type === "diagnose" && <DynatraceIntelligenceSection prompt={intelligencePrompt} contextData={intelligenceContext} />}
   </>;
 }
 
-export function MobileSessionDrillPanel({ type, frontend, errorType, from, to, onClose, context }: { type: MobileSessionDrill; frontend: string; errorType?: string | null; from: string; to: string; onClose: () => void; context?: DqlDrillContext }) {
+export function MobileSessionDrillPanel({ type, frontend, errorType, from, to, onClose, context, personaLabel = "NavigatorIQ" }: { type: MobileSessionDrill; frontend: string; errorType?: string | null; from: string; to: string; onClose: () => void; context?: DqlDrillContext; personaLabel?: string }) {
   const [pos, setPos] = useState(() => ({ x: Math.max(12, window.innerWidth / 2 - 280), y: Math.max(12, window.innerHeight * 0.1) }));
   const content = useRef<HTMLDivElement>(null);
   const onDragStart = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -240,15 +257,24 @@ export function MobileSessionDrillPanel({ type, frontend, errorType, from, to, o
     window.addEventListener("mouseup", up);
   };
   const exportPdf = () => {
+    if (!content.current) return;
     const w = window.open("", "_blank");
-    if (!w || !content.current) return;
+    if (!w) {
+      window.alert("Unable to open the PDF report. Please allow pop-ups and try again.");
+      return;
+    }
     w.document.title = `${titles[type]} - ${frontend}`;
+    const style = w.document.createElement("style");
+    style.textContent = `.report * { color: #172033 !important; } .report svg { max-width: 100%; height: auto; } ${INTELLIGENCE_PRINT_STYLES}`;
+    w.document.head.appendChild(style);
     const body = w.document.body;
     body.style.cssText = "font:13px 'Segoe UI',sans-serif;padding:32px;color:#111";
     const heading = w.document.createElement("h1");
     heading.textContent = `${titles[type]} - ${frontend}${errorType !== undefined ? ` / ${errorType ?? "Unknown"}` : ""}`;
     body.appendChild(heading);
-    body.appendChild(w.document.importNode(content.current, true));
+    const report = w.document.importNode(content.current, true);
+    report.className = "report";
+    body.appendChild(report);
     setTimeout(() => w.print(), 400);
   };
   return createPortal(
@@ -259,9 +285,8 @@ export function MobileSessionDrillPanel({ type, frontend, errorType, from, to, o
           <PopupCloseButton onClick={onClose} style={{ background: "rgba(128,128,128,0.2)", border: "1px solid rgba(128,128,128,0.3)", borderRadius: 6, color: "#fff", padding: "4px 10px", cursor: "pointer", fontSize: 13 }}>✕</PopupCloseButton></div>
         </div>
         <div ref={content}>
-          {type === "cost" ? <p>Cost Impact is unavailable without revenue or conversion data.</p>
-            : context && (type === "diagnose" || type === "baseline" || type === "anomaly") ? <>
-                <DetailedHistory type={type} context={context} />
+          {context && (type === "diagnose" || type === "baseline" || type === "anomaly") ? <>
+                <DetailedHistory type={type} context={context} personaLabel={personaLabel} />
                 {type === "diagnose" && (context.mobileSession || context.errorFrontend || context.metric.drilldownDimensionQuery?.trim()) && <DrillSegments context={context} />}
               </>
             : type === "impact" && context && !usesMobileSessionRows(context) && !context.errorFrontend ?

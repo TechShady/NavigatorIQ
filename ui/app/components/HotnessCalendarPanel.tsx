@@ -223,6 +223,7 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
   const [scores, setScores]           = React.useState<number[]>(heatScores);
   const [gridBucketMs, setGridBucketMs] = React.useState(bucketMs);
   const [loading, setLoading]         = React.useState(true);
+  const [loadError, setLoadError]     = React.useState<string | null>(null);
   const [hover, setHover]             = React.useState<{ dow: number; hour: number; val: number | null; x: number; y: number } | null>(null);
   const [filterLevel, setFilterLevel] = React.useState<LevelKey | null>(null);
   const [showAnalysis, setShowAnalysis] = React.useState(false);
@@ -251,9 +252,9 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
           setScores(data);
           // Derive actual bucket duration from data length: 7 days / N points
           setGridBucketMs(Math.round((7 * 24 * 3600000) / data.length));
-        }
+        } else setLoadError("No history returned for the 7-day window.");
       })
-      .catch(() => {})
+      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)))
       .finally(() => setLoading(false));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -307,16 +308,18 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: "#fff" }}>Hotness Heatmap</div>
           <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 1 }}>
-            {loading ? "Loading 7-day window…" : "Hour-of-day × Day-of-week · 7-day view"}
+            {loading ? "Loading 7-day window…" : loadError ? "History unavailable" : "Hour-of-day × Day-of-week · 7-day view"}
           </div>
         </div>
         <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
           <button
+            disabled={loading || !!loadError}
             onClick={() => exportHeatmapPdf(grid, analysis ?? analyzeGrid(grid), "NavigatorIQ")}
             style={{ fontSize: 10, padding: "3px 9px", background: "rgba(69,137,255,0.1)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#4589FF", cursor: "pointer", fontWeight: 600 }}
             title="Export heatmap as PDF"
           >PDF</button>
           <button
+            disabled={loading || !!loadError}
             onClick={() => setShowAnalysis(p => !p)}
             style={{ fontSize: 10, padding: "3px 9px", background: showAnalysis ? "rgba(255,61,154,0.15)" : "rgba(128,128,128,0.08)", border: `1px solid ${showAnalysis ? "rgba(255,61,154,0.4)" : "rgba(128,128,128,0.2)"}`, borderRadius: 5, color: showAnalysis ? "#FF3D9A" : "#ccc", cursor: "pointer", fontWeight: 600 }}
             title="Analyze heatmap patterns"
@@ -329,6 +332,8 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
       <div style={{ padding: "13px 14px 12px", overflow: "auto", flex: 1 }} onScroll={() => setHover(null)}>
         {loading ? (
           <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading 7 days of data…</div>
+        ) : loadError ? (
+          <div role="alert" style={{ color: "#F87171", padding: 16 }}>Could not load heatmap history: {loadError}</div>
         ) : (
           <>
             <div className="iq-hotness-grid">

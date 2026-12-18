@@ -1,6 +1,6 @@
 # NavigatorIQ Launcher — User Guide
 
-> **Version:** 0.4.122 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
+> **Version:** 0.4.218 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
 
 ---
 
@@ -38,6 +38,7 @@ NavigatorIQ Launcher is a **persona-driven operational intelligence dashboard** 
 - **Follow the red.** The heat strip and assessment guide you to what is anomalous right now. You should not need to hunt for problems — NavigatorIQ surfaces them.
 - **Contextual investigation.** Follow the Red and available app links help you investigate the relevant metric or assessment.
 - **Your view, your metrics.** Per-user settings mean each person in the team can configure their own thresholds and heat metrics without affecting anyone else.
+- **Measured impact, not assumed causation.** Impact and Deep Dive use available cohort, revenue, entity, and topology evidence; correlations and before/after comparisons are investigation leads.
 
 ### What NavigatorIQ is NOT
 
@@ -52,9 +53,11 @@ NavigatorIQ is not a replacement for Dynatrace. It is a **launch pad and triage 
 When you open NavigatorIQ for the first time you will see two things:
 
 1. **Disclaimer modal** — confirms this is an unofficial community app. Check *Don't show this again* and click **Continue** if you accept.
-2. **Persona Picker** — select the persona that matches your role. You can change this at any time from the header.
+2. **Persona Picker** — select the persona that matches your role. You can change this at any time from the header. If only one persona remains, it is selected automatically and the picker is skipped.
 
 The Persona Picker / What's New popup fits within the available viewport and scrolls vertically when its content is taller than the window. Scroll inside the popup to reach all personas and the Continue button; maximizing is optional.
+
+Popup windows can be moved by dragging their title bar or marked header. The window stays partially within the viewport so its title remains reachable; buttons and form controls do not initiate a drag.
 
 ### Maximizing popup windows
 
@@ -66,7 +69,7 @@ PDF export is unchanged and remains available separately in popups that support 
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│  Header: Persona chip │ Timeframe tabs │ Refresh │ Settings │ ? │
+│  Header: Persona chip │ Timeframe selector │ Segments │ Refresh │ … │
 ├─────────────────────────────────────────────────────────────────┤
 │  Activity & Spikes (expanded by default)                         │
 │    Health summary and Activity Heat Strip                       │
@@ -77,18 +80,17 @@ PDF export is unchanged and remains available separately in popups that support 
 
 Use either blue section header to expand or collapse that section independently. Critical, warning, healthy, and total assessment counts remain visible in the Timeframe Assessment header even when it is collapsed.
 
-### Timeframe tabs
+### Timeframe selector
 
-Select a timeframe in the header to control the data window and heat strip granularity:
+Choose a preset or custom timeframe in the header, or use the selector's arrows to step between windows. Relative selections are resolved again on refresh; absolute selections remain fixed. A selection over seven days requires confirmation before its queries run because longer windows can increase data consumption and costs. Cancelling retains the previous selection.
 
-| Tab | Window | Bucket Size | Best For |
-|-----|--------|-------------|----------|
-| Last 2 Hours | Rolling 2h | 5 minutes | Active incident investigation |
-| Today | Last 24 hours | 10 minutes | Same-day trend analysis |
-| Yesterday | 24h before today | 10 minutes | Comparing today vs yesterday |
-| Last 7 Days | Rolling 7 days | 1 hour | Weekly patterns, slow degradation |
+Heat buckets adjust automatically to the selected or zoomed window, using supported intervals from one minute to 30 days. Dynatrace may align returned buckets beyond the selected endpoints; zoom requires returned bucket timestamps. The comparison period is the immediately preceding equal-length window. Data retention and platform query limits still apply.
 
-> **Tip:** Each tab loads independently. Switching to a tab you have not yet visited triggers fresh queries for that window. Previously visited tabs are cached until you refresh.
+### Segments
+
+Use the segment selector beside the timeframe selector to filter persona queries and investigations, including Follow the Red, Impact, historical analysis, simulation, and watchpoint evaluations. Segment variables are applied with their selected values. Dynatrace segment includes determine which data types are in scope; a data type absent from the segment may return no results. Selecting segments requires permission to read them.
+
+Changing the selection refreshes the view, closes open investigations, and clears zoom while retaining the persona and timeframe. Unfiltered saved health history is hidden and new readings are not recorded while a segment is selected. Saved watchpoint definitions are not tied to a segment: evaluations use the current selection. Automated workflow creation is disabled while segments are selected because generated workflows do not carry the filter. Links to other apps and downloaded skills do not carry the selection, and exported reports do not identify it.
 
 ### Refreshing data
 
@@ -108,29 +110,37 @@ NavigatorIQ ships with nine built-in personas. Switch between them using the per
 | **DBA** | DB query volume, avg/P99 latency, slow queries, DB errors |
 | **Network Admin** | Bytes sent/received, packets, retransmissions |
 | **DevOps / CI/CD** | Services, infra, log errors, deployments |
-| **Digital Experience** | Web vitals, action duration, errors and requests |
-| **Mobile Experience** | Mobile sessions, errors, error-session rate, crash sessions, crash-session rate |
+| **Digital Experience** | Web vitals, action duration, errors, error rate and requests |
+| **Mobile Experience** | Mobile sessions, errors, error-event rate, crash sessions, crash-session rate |
 | **K8s** | Container CPU/memory, OOMKills, pod scheduling |
 
 Switching personas instantly updates the heat strip, assessment items, and intelligence narrative for that role.
 
 ### Mobile Experience
 
-The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five DQL metrics over mobile `user.sessions`: **Sessions**, **Errors**, **Error Rate**, **Crashes**, and **Crash Rate**. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
+The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five DQL metrics over mobile `user.sessions` and `user.events`: **Sessions**, **Errors**, **Error Rate**, **Crashes**, and **Crash Rate**. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
 
 All five metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Error Rate** and **Crash Rate** default to a `%` unit suffix. Existing per-user overrides are kept; users can use the persona's metric reset to restore the built-in defaults.
 
 - **Errors** sums session error counts; **Crashes** counts sessions containing a crash, not individual crash events.
-- **Error Rate** and **Crash Rate** are affected-session percentages on a 0-100 scale. Empty time buckets display 0% as a no-traffic convention, not proof of healthy traffic.
-- Rate dimensions aggregate affected and total session counts before calculating percentages. Donut size represents session share, separately from the displayed rate.
-- Sessions involving multiple frontends contribute to each frontend; session-level errors/crashes are not attributed exclusively to that frontend. Recent data may be incomplete due to session ingestion delay.
+- **Error Rate** is event-based: mobile RUM events with `characteristics.has_error == true` divided by all mobile RUM events in each bucket, as a percentage. **Crash Rate** remains an affected-session percentage: sessions with `error.has_crash == true` divided by all mobile sessions.
+- Empty rate buckets display 0% as a no-traffic convention, not proof of healthy traffic. Rate dimensions aggregate numerator and denominator counts before calculating percentages. Donut size represents event share for Error Rate and session share for Crash Rate, separately from the displayed rate.
+- Sessions involving multiple frontends contribute to each frontend's session-based metrics, and session-level errors/crashes are not attributed exclusively to that frontend. Error Rate instead counts events under their recorded `frontend.name`. Recent data may be incomplete due to session ingestion delay.
 - Thresholds are intentionally unset: configure warning and critical levels for your environment under **Settings → Heat Metrics → Mobile Experience**. Sessions is a traffic metric.
 
 Existing custom personas, including any named Mobile Experience, and their saved settings are preserved separately. The built-in persona does not automatically copy or replace them.
 
+Mobile Experience and its clones also have a personal app filter under **Settings → Metrics**. Open the dropdown to search its first 1,000 apps with mobile sessions in the last 7 days, not web apps. Selecting an app scopes mobile `user.sessions` and `user.events` queries to that `frontend.name` and enforces `dt.rum.application.type == "mobile"`; session queries expand `frontend.name` before filtering. Other DQL sources cannot be safely scoped and are marked unavailable rather than shown unfiltered. Conversion metrics can use the same optional **Average order value** and currency settings for Impact estimates.
+
 ### Custom personas
 
-Admins can create custom personas in **Settings → All Users → Custom Personas**. Custom personas are visible to everyone in the tenant and can be configured with their own heat metrics per-user, just like built-in personas.
+Users can create custom personas in **Settings → All Users → Personas**. Custom personas are visible to everyone in the tenant and can be configured with their own heat metrics per-user, just like built-in personas. You can also clone, rename, delete, import or export personas. Export a persona as JSON for backup before making significant changes.
+
+### Application-scoped Digital Experience
+
+Digital Experience's built-in metrics include **Error Rate** directly after **Errors**. It is event-based: for each bucket, it divides qualifying RUM events with one or more error signals by all qualifying RUM events, then multiplies by 100. It excludes synthetic and null-user-type events and limits the calculation to page-summary or navigation-timing events. Mobile Experience Error Rate is also event-based, using mobile RUM events with `characteristics.has_error == true` over all mobile RUM events in each bucket.
+
+Digital Experience and its clones have a personal application filter under **Settings → Metrics**. Open the dropdown to search its first 1,000 applications seen in the last 7 days; the default is **All applications**. Set a filter on a clone to isolate its app's activity while retaining the same shared persona definition. Custom `user.events` queries default to `frontend.name`; other DQL metrics need an application filter field and may need a value override when the source uses a different field or identifier. If a query already has an exact application filter, it takes precedence over a conflicting override. Unsupported or unmapped metrics are unavailable rather than silently shown without the requested scope. Problem and deployment assessments remain environment-wide.
 
 ---
 
@@ -140,7 +150,7 @@ The heat strip is the central element of NavigatorIQ. It compresses all of your 
 
 ### How it works
 
-Each bar in the heat strip represents one time bucket (5 minutes, 10 minutes, or 1 hour depending on the selected timeframe tab). For each bucket, NavigatorIQ computes a **Z-score** for every heat metric — Z-score = how many standard deviations above the mean this bucket is. The highest Z-score across all metrics becomes the bar's color.
+Each bar in the heat strip represents one automatically sized time bucket. For each bucket, NavigatorIQ computes a **Z-score** for every heat metric — Z-score = how many standard deviations above the mean this bucket is. The highest Z-score across all metrics becomes the bar's color.
 
 This approach makes spikes visible regardless of scale. A 0.5% increase in error rate and a 200ms increase in response time are both surfaced proportionally.
 
@@ -184,7 +194,7 @@ In **Problem Assessment** and **Deployment Assessment**, select a bucket row to 
 
 After releasing a drag-select, click **Zoom in** in the selection popup to set a **custom zoom window** covering the selected bars. A blue banner shows the zoomed range and effective bucket size. The heat strip, assessment and narrative reload for that window; individual analysis panels may use their own history periods.
 
-Click **✕ Exit zoom** in the banner to return to the full timeframe tab.
+Click **✕ Exit zoom** in the banner to return to the selected timeframe.
 
 > **When to use zoom:** If you see a cluster of red bars in a 7-day view, drag across them and click **Zoom in** to investigate that window at a finer granularity. Zoom picks a bucket size based on the range (down to 1 minute for windows of 30 minutes or less).
 
@@ -205,7 +215,7 @@ Expand **Timeframe Assessment** below the heat strip for the **NavigatorIQ Launc
 ### When it refreshes
 
 The narrative regenerates whenever you:
-- Switch timeframe tabs
+- Change the timeframe
 - Switch personas
 - Click the ⟳ refresh button
 - Data loads for the first time after opening the app
@@ -258,11 +268,43 @@ Click any bar in the heat strip to open **Bucket Diagnosis** — a draggable, sc
 
 ## 8. Follow the Red — Metric Drill-Down
 
-Select a heat-strip bucket, then click **Follow the Red** on an eligible metric row. The panel lists contributors for that metric over the selected timeframe, which can differ from the clicked bucket. Standard metrics can show entities or configured dimensions; DQL metrics need a supported automatic breakdown or a configured drill-down query.
+Select a heat-strip bucket, then click **Follow the Red** on an eligible metric row. When the heat query returns usable timestamps, the range defaults to **Bucket**, using that metric's returned bucket boundaries. Switch to **Timeframe** to use the entire selected or zoomed window. If timestamps are unavailable (for example, some scalar or custom queries), the row displays a notice and Follow the Red uses the full timeframe instead of guessing. The selected range is fixed while Follow the Red is open and shared with Impact; it does not change the app's active timeframe. Standard metrics can show entities or configured dimensions; DQL metrics need a supported automatic breakdown or a configured drill-down query.
 
-Available row actions include **Open in Dynatrace**, **Forecast**, **Diagnose**, **Baseline**, **Cost Impact**, **Heatmap**, **Dimension**, **Impact**, and **Anomaly**. Availability and detail depend on the metric, configured queries and data. Digital Experience can show geographic and browser dimensions; Mobile Experience supports country and operating-system breakdowns. Mobile session drill results are limited by reported telemetry and ingestion delay; see section 15 for details.
+Impact retries oversized trace-call joins in smaller callee-service groups, keeping the caller's full-window traced-request denominator. If a single callee still exceeds the join limit or the retry budget is exhausted, narrow the timeframe; incomplete results are not presented as complete.
 
-Row links may use an optional FTR Link Template. This is separate from the metric's Explore App Path, and custom templates do not automatically append a timeframe.
+Use the **Skills** pill on a row to preview, copy, or download a reusable Agent Skill tailored to that persona, metric, row, and selected timeframe. Save the downloaded `SKILL.md` in its named folder under `.github/skills` for GitHub Copilot or `.claude/skills` for Claude Code. **Knowledgebase App** opens the current tenant's skills page for manual upload; access to that app is required. Invoke the skill with dtctl and authorized Dynatrace access. The file captures the row and timeframe; review it before sharing. Creating or downloading it does not execute queries.
+
+Host, service, process, and Kubernetes namespace dimensions use Smartscape identities and names. Existing saved classic dimension presets are interpreted as their Smartscape equivalents. Classic custom-device dimensions have no supported mapping here and show IDs rather than names; Smartscape topology is unavailable for those rows. Custom DQL is not rewritten: update any deprecated `entityName()` calls in your own queries.
+
+In **Settings → General**, use **Follow the Red pill order and visibility** to show or hide row actions and reorder them by dragging or using the move buttons. Save Changes applies this personal setting across personas; the actions offered still depend on the row.
+
+Available row actions include **Open in Dynatrace**, **Forecast**, **Diagnose**, **Deep Dive**, **Baseline**, **Heatmap**, **Dimension**, **Impact**, **Anomaly**, and **Simulate**. Availability and detail depend on the metric, configured queries and data. Digital Experience can show geographic and browser dimensions; Mobile Experience supports country and operating-system breakdowns. Mobile session drill results are limited by reported telemetry and ingestion delay; see section 15 for details.
+
+Built-in DBA Follow the Red queries group observed database spans by system and namespace. Multiple instances with the same names can be combined; missing namespaces are labeled Unknown database. History and dimension queries match the displayed label, so different groups with identical labels can be combined. Dimension and Diagnose segments show observed span counts by database operation and service, not averages or percentiles for query-time metrics. Slow-query and error segments count matching spans; N+1 uses a repeated-span proxy rather than proof of an N+1 pattern. Counts are observed spans, not extrapolated calls. DBA Impact discovers services on matching spans and offers the top 25 by observed span count; select a calling service to examine its topology and service-scoped evidence. This is not a database-wide or causal blast radius, and spans without service IDs are excluded. Network queries group each metric by Smartscape host, with dimensions by process and host; samples without a host are omitted and missing process IDs appear as Unknown process. The host dimension is constant for a selected host. Built-in Network queries provide a separately validated raw host ID for host topology and simulation; labels and custom-query IDs are not trusted as identities. Missing relationships or history can prevent topology, forecasting or simulation. Existing custom row queries and their configured details are preserved.
+
+**Simulate** compares 30, 60 or 90 days of aligned hourly, row-scoped traffic and metric history; the default is 30 days. History ends at the latest complete hour independently of the dashboard timeframe and selected bucket, so even an old row simulates the recent environment, not that historical moment. The baseline is the mean of paired hours over the chosen history, not necessarily the selected bucket or current value. Metric and traffic histories load concurrently with a prominent spinner. Each frontend history is queried in one-day chunks, which can reduce per-query scans but may take longer and does not guarantee avoiding scan limits. Longer histories can scan more data; retention or missing telemetry may leave insufficient coverage. Move the slider or enter a traffic change directly; values above +300% are supported. The scatter plot is not a timeline: the numbered X axis is hourly traffic and Y is the selected metric. Blue dots are observed hourly pairs, the outlined blue dot is their mean, and the yellow dot is the scenario estimate; the legend shows the average and scenario coordinates. The axes expand to include the scenario, so historical dots may appear closer together without their values changing. The PCC, separate metric/traffic coverage, paired coverage, held-out validation and approximate prediction range explain the evidence. Recent seven-day and earlier PCCs are compared when each period has at least 24 paired hours, 50% coverage and variation; a difference of at least 0.5 is flagged. Similar correlations do not rule out other changes. A linear model is shown only when at least 24 paired hours cover half the history and its held-out error beats a constant baseline. The coverage message gives the required paired-hour count. If coverage is low, check retention and telemetry or select a row with more complete history; a 60- or 90-day history can also be shortened. The cause of gaps is not assumed. Error rates may instead show an explicitly labeled constant-rate assumption when there is insufficient evidence for a load relationship. Extrapolation beyond observed traffic is allowed but flagged as less reliable; physically invalid predictions, such as a negative duration, are not displayed. Insufficient history and query failures are also reported. Correlation is not causation.
+
+The Scenario metric card explains why an estimate is unavailable. In addition to adequate paired coverage, a load-based model needs varying history, a Pearson correlation magnitude of at least 0.30, and lower error than a constant baseline on the final 20% of paired hours. Full coverage alone does not prove a usable relationship. A different history period with varying traffic or a different row-scoped traffic signal may help, but neither guarantees a prediction. No scenario dot is drawn without an estimate. Use **PDF** to open a printable report of the current scenario, evidence, warnings and chart; allow pop-ups and save as PDF from the print dialog.
+
+If a simulation history query reports a scan limit, the app retries the affected window in smaller hourly-aligned parts, preserving complete results in order. Retrying can take longer and scan additional data. If a single hour still exceeds the limit, or results are incomplete for another reason, simulation reports the error rather than using partial data.
+
+Built-in traffic signals are service requests, host NIC received bytes (`dt.host.net.nic.bytes_rx`, a network proxy, not request counts), real-user frontend events (a proxy), mobile session starts, and distinct observed trace IDs per hour on matching DBA spans (a proxy, not database call counts). DBA excludes spans missing trace IDs and can combine databases sharing a label; both DBA and frontend histories use one-day query chunks. Session history excludes the latest two hours because of ingestion delay. Other entities and metrics can use **Use custom query**: supply a row-scoped hourly DQL history query containing `${row}`, `${from}`, `${to}` and `${interval}` that returns a `value` array with timeframe or aligned timestamp/value rows. The metric itself also needs row-scoped history; custom DQL metrics require a configured per-row history query. Ensure the traffic query measures the same row and dimensions independently of the metric. No environment-wide fallback is used. Network bytes and frontend events can include traffic unrelated to the metric.
+
+When Dynatrace Intelligence is enabled in General settings, **Diagnose** includes an animated Intelligence section before Recommended Next Step. Its prompt includes the active persona, selected entity, timeframe, metric value, and locally computed diagnostic signals. AI explanations are hypotheses, not verified root causes; validate them with traces, logs, and Problems.
+
+The Diagnose **PDF** includes the Intelligence section as it appears when exported. Wait for the analysis to finish to include its guidance; an in-progress or unavailable analysis is reported as such.
+
+Recognized `user.events` checkout conversion metrics also use the DQL row-action panel. The app generates per-row hourly conversion history and country/operating-system dimensions for these supported queries. The unified **Impact** action compares the selected conversion cohort with other dimension values. Optionally configure **Average order value** and its currency on a conversion metric to estimate cohort revenue difference when measured conversion rates differ; this is an observed association, not proof of cause or guaranteed recoverable revenue. Conversion dimensions count sessions using events in each group; they are not a sequential funnel and non-converting sessions are not evidence of abandonment. For supported user-action duration metrics, Impact can compare sessions above and below configured thresholds. For entities, it uses verified Smartscape and trace evidence when available; topology and correlation do not establish causation.
+
+On supported Digital Experience error rows grouped by `frontend.name` or `page.name`, Impact compares real-user sessions with an error on the selected app/page to sessions without one in the same app and timeframe. With a supported conversion DQL metric and AOV/currency configured, a measured conversion-rate deficit produces an estimated revenue difference. This is observational—not proof that the error caused lost revenue. Page-level Smartscape roots are shown only when the row maps unambiguously to one verified frontend entity; an app-name filter alone is not entity identity.
+
+Impact's **Conversion and revenue comparison** includes a paired bar chart of the affected and comparison conversion rates on a fixed 0–100% scale, with session counts. When AOV and currency are configured and estimates are measurable, a second chart visualizes observed conversion value and estimated lost revenue on a shared relative scale. These amounts are estimates, not causal findings or guaranteed recoverable revenue.
+
+For rows that map to a verified Smartscape entity, **Smartscape blast radius** starts with a 3-hop view and can expand to 8 hops, subject to a 500-relationship analysis budget. Incoming and outgoing Smartscape calls across entity types are shown together, along with runtime placement and selected workload relationships; other device/storage-only links are excluded. Arrows show recorded relationship direction; traversal can include mixed-direction paths and does not establish causality. Topology is limited to the chosen Bucket or Timeframe and may differ from a Dynatrace view using another range. When trace and service-request evidence is available, graph selection prioritizes higher trace coverage and measured failures as well as relationship type and hop distance. The radial diagram displays at most 18 entities and 36 links; it reports when eligible relationships were omitted or the edge budget was reached. **Hop impact analysis** charts downstream request coverage and request-failure rates, with trace-call counts and known-status failure rates in the detailed breakdown. Use **Expand hop analysis** to reveal per-hop summaries, an interactive flow, ranked call paths/hotspots, service request and failure trends, and trace-derived per-service P95 latency where each bucket has enough samples. These are separate observed measures—not a combined impact score or proof of causation—and trace coverage may be affected by sampling. Service requests are summed per hop and can count the same user request at multiple services; P95 values are not averaged across services. Frontend page/dimension rows are linked only when all matching events map to one frontend entity.
+
+Use **PDF** in Impact to open a printable report of the evidence and charts currently displayed. Expand hop analysis first to include it; allow pop-ups and save as PDF in the print dialog.
+
+For custom DQL metrics, a configured **Explore App Path** supplies the row's **Open in Dynatrace** pill and receives the active FTR timeframe. It opens the configured app but does not preselect the row's country, browser, or other dimension value. An optional **FTR Link Template** overrides this link with an app-relative URL that can pass the displayed row via `${row}`; custom templates do not append a timeframe.
 
 ---
 
@@ -345,7 +387,7 @@ For the strongest supported row in each metric/dimension section (at least 20 va
 
 - **Evidence quality:** leading indicators include support across eligible episode starts, in addition to bucket-based comparisons. Starts at the history boundary or immediately after missing primary data are not treated as known onsets.
 - **Episode explorer:** episodes are ordered by peak severity. Expand an episode to see problem interval matches, measured count exposure and coverage. The initial ten can be expanded to the full list.
-- **Problem overlap:** matching uses the exact selected classic entity ID and the latest retained problem snapshot. The search starts 60 days before the 30-day history and runs through query time, so earlier-starting and ongoing problems can overlap episodes. Missing matches do not establish detection gaps: retention, permissions, search boundaries and changing affected-entity attribution can hide evidence.
+- **Problem overlap:** matching uses the selected Smartscape identity, or the classic ID and classic problem field for a legacy row, and the latest retained problem snapshot. The search starts 60 days before the 30-day history and runs through query time, so earlier-starting and ongoing problems can overlap episodes. Missing matches do not establish detection gaps: retention, permissions, search boundaries and changing affected-entity attribution can hide evidence.
 - **Topology context:** direct relationships are queried for the selected bucket, with explicit direction and IDs. They are not assumed to describe all historical episodes, and related-entity metrics are not automatically added to correlations. Unknown identities and errors remain visible.
 - **Measured exposure:** entity-scoped additive count metrics are totaled during elevated primary buckets. Services additionally request request and failed-request counts. Coverage is shown for every total; missing values are not zero. Request counts describe exposure, not unique users or failures caused by the spike. Rates, latency and resource usage are not converted into business loss.
 - **Executive summary:** immediately before Recommended Next Step, a plain-language synthesis covers recurrence, leading signals, pairs, confidence, retained problems, topology, measured exposure and limitations. Associations are not causation or prediction guarantees.
@@ -439,7 +481,7 @@ Compare models and validate projections against observed outcomes. A good fit to
 
 Hotness Forecast offers analysis periods of **7, 14, 30, 60, or 90 days** and forecast horizons of **7, 14, or 30 days**. Click **Apply** after changing periods. Its **PDF** button opens a printable report with the chart, applied model and periods, confidence, and forecast peak. Export is unavailable with pending changes, while loading, on error, or without sufficient data. Allow pop-ups and use the print dialog to save as PDF.
 
-The per-row metric Forecast has its own analysis-period, datapoint-interval, and horizon controls, six models, and a printable PDF. **Bucket offset** excludes the last 1–5 returned buckets from the model and confidence calculation, which can help avoid incomplete recent data; **None** keeps all buckets. The forecast starts after the last included bucket and extends through the excluded interval to the selected horizon. Apply changed settings before interpreting the result. If fewer than two historical points remain, reduce the offset or choose a longer analysis period.
+The per-row metric Forecast has its own analysis-period, datapoint-interval, and horizon controls, six models, and a printable PDF. It automatically excludes the first and most recent query-boundary buckets from model fitting because those periods may be incomplete. Missing interior buckets are linearly interpolated so gaps do not compress the time axis. **Bucket offset** excludes up to five additional recent buckets from the model and confidence calculation; **None** still keeps the automatic boundary exclusions. The forecast bridges excluded trailing buckets and projects through the selected horizon. Apply changed settings before interpreting the result. If fewer than two historical points remain, reduce the offset or choose a longer analysis period.
 
 ---
 
@@ -476,7 +518,7 @@ The generated workflow runs **every Monday at 8:00 AM** and:
 - The workflow name is `NavigatorIQ <Persona> Weekly Report` and is created as a private workflow owned by whoever uploads it
 - Each persona generates its own workflow — you can have separate workflows for Developer, SRE, DBA, etc.
 - The workflow uses the persona's currently configured heat metrics at the time you download it; re-download if you change your metric configuration
-- You need the **Dynatrace Intelligence (Davis Copilot)** and **Workflows** apps available in your tenant
+- You need the **Dynatrace Intelligence** and **Workflows** apps available in your tenant
 
 ---
 
@@ -520,6 +562,8 @@ For each metric, configure:
 - **Traffic / Performance toggle** — Traffic (blue) = high values are expected; Performance (orange) = high values are bad
 - **Display unit** — how values are shown in the UI (ms, %, count, etc.)
 - **Follow the Red — Dimension Split** — configure how data is broken down when you drill into this metric
+- **Application filter** (Digital Experience and Mobile Experience, including clones) — choose a web app or mobile app, respectively, to scope supported metric queries. Digital DQL can specify a source field and optional mapped value override. Mobile DQL is restricted to mobile `user.events` or `user.sessions` and automatically scopes `frontend.name` while enforcing mobile application type.
+- **Average order value and currency** (conversion metrics) — optional inputs for a measured cohort revenue estimate. They do not prove causation or recoverable revenue.
 
 ### Follow the Red — Dimension Split
 
@@ -571,7 +615,7 @@ For the built-in service request metrics, the defaults are Endpoint (`endpoint.n
 
 #### Dynamic FTR app links
 
-Each metric has an optional **FTR Link Template** under **Settings → Heat Metrics → Follow the Red — Dimension Split**. This changes only the **Open in Dynatrace** button on Follow the Red rows, for both standard metric and DQL breakdowns. It does not change **Explore App Path** or Investigate/Next Steps navigation.
+Each metric has an optional **FTR Link Template** under **Settings → Heat Metrics → Follow the Red — Dimension Split**. This overrides only the **Open in Dynatrace** button on Follow the Red rows, for both standard metric and DQL breakdowns. Without a template, custom DQL rows use **Explore App Path** (when configured) and include the active timeframe; standard metrics retain their entity-aware link. The template does not change **Explore App Path** or Investigate/Next Steps navigation.
 
 For example:
 
@@ -608,7 +652,7 @@ fetch user.sessions, from:${from}, to:${to}
 
 The custom query defines its own grouping; the Dimensions field does not modify it. Results cover the selected timeframe, not just the clicked heat bucket. A session involving multiple frontends is counted for each frontend.
 
-The automatic mobile session breakdown includes drill pills for each frontend. Baseline, Anomaly, and Heatmap use seven days of hourly session starts ending at or before the selected timeframe end; Forecast offers selectable analysis periods, intervals, horizons, and methods. The latest two hours are excluded to allow for session ingestion delay. Heatmap colors compare volume to the series average, not health. Diagnose and Impact show session-level crash and error counts, and Dimension shows country and OS counts for the selected timeframe. Session-level errors can include other frontends involved in the same session. Cost Impact is unavailable without business data. With no FTR Link Template, the automatic mobile session breakdown opens Digital Experience without selecting the frontend; the built-in Mobile Experience metrics instead default to the Mobile Navigation template described above.
+The automatic mobile session breakdown includes drill pills for each frontend. Baseline, Anomaly, and Heatmap use seven days of hourly session starts ending at or before the selected timeframe end; Forecast offers selectable analysis periods, intervals, horizons, and methods. The latest two hours are excluded to allow for session ingestion delay. Heatmap colors compare volume to the series average, not health. Diagnose and Impact show session-level crash and error counts, and Dimension shows country and OS counts for the selected timeframe. Session-level errors can include other frontends involved in the same session. With no FTR Link Template, the automatic mobile session breakdown opens Digital Experience without selecting the frontend; the built-in Mobile Experience metrics instead default to the Mobile Navigation template described above.
 
 The following mobile error metric and its matching drill-down query also support pills for each error type:
 
@@ -630,7 +674,7 @@ timeseries value = sum(dt.frontend.error.count, scalar: true),
 | sort value desc
 ```
 
-Replace `YOUR_MOBILE_FRONTEND` with the same frontend name in both queries. Forecast, Baseline, Anomaly, and Heatmap use metric counts for the selected error type. Diagnose, Impact, and Dimension use error events for that frontend and type, so their counts can differ from metric counts; distinct session and instance counts are estimates. Open in Dynatrace opens Errors without selecting the frontend. Cost Impact remains unavailable without business data.
+Replace `YOUR_MOBILE_FRONTEND` with the same frontend name in both queries. Forecast, Baseline, Anomaly, and Heatmap use metric counts for the selected error type. Diagnose, Impact, and Dimension use error events for that frontend and type, so their counts can differ from metric counts; distinct session and instance counts are estimates. Open in Dynatrace opens Errors without selecting the frontend.
 
 Other custom DQL breakdowns also show drill pills. To enable their history-based panels, configure **Per-row history DQL** with all four placeholders `${row}`, `${from}`, `${to}`, and `${interval}`. `${row}` is substituted as a quoted DQL string containing the selected `displayName`. Return exactly one timeseries record with a numeric `value` array and `timeframe`, covering the requested interval without missing or negative values; use an explicit zero default only when zero is correct. The history query must select the same group and measure as the drill-down row. For example, with the session breakdown above:
 
@@ -654,52 +698,50 @@ fetch user.sessions, from:${from}, to:${to}
 
 Without these queries, the corresponding panels explain what is missing. **Diagnose** combines hourly history with the leading segments in the selected timeframe when a dimension query is available. **Baseline** shows the prior hourly distribution and a three-standard-deviation review band. **Anomaly** compares the latest complete hour with that band; this is a statistical review signal, not a confirmed incident.
 
-For built-in Mobile Experience metrics, **Impact** shows recorded sessions with errors or crashes and the telemetry coverage for each count. These rates are calculated from sessions that report the relevant field and can differ from the metric rate. Generic DQL without affected-session telemetry does not estimate impact. Cost Impact is unavailable without business data. The app does not infer a Dynatrace destination for arbitrary DQL.
+For session-based Mobile Experience metrics, **Impact** shows recorded sessions with errors or crashes and the telemetry coverage for each count. Error Rate is event-based, so its event percentages do not identify the affected sessions; session impact is unavailable for that row. Session-based crash data is counted by session start time, can be delayed after ending, and can include errors from other frontends in the same session. Mobile blast radius and hop analysis require events in the selected timeframe to identify exactly one frontend, plus available Smartscape relationships. If some events lack frontend IDs, Impact flags their count and shows only the identified frontend's topology; those events cannot be attributed to it and may belong to another frontend. Conflicting or absent identities leave topology unavailable. Generic DQL without affected-session telemetry does not estimate impact. The app does not infer a Dynatrace destination for arbitrary DQL.
 
-##### Session error and crash percentages
+When Dynatrace Intelligence is enabled in General settings, mobile and custom DQL **Diagnose** include its guidance when hourly history is available. Its context includes the selected persona, row, timeframe and history summary, but not segment, trace, deployment or problem evidence. Treat AI explanations as hypotheses to validate.
 
-Session error rate is the percentage of sessions with `error.count > 0`; session crash rate is the percentage with `error.has_crash == true`. These are affected-session percentages, not error events per session or per minute.
+##### Mobile error-event and crash-session percentages
 
-For percentage metrics, set Display Unit to Percent (`pct`), keep higher values as worse, and return values on the 0-100 scale. A main error-rate query can average a per-session 0/100 indicator:
+Mobile Error Rate is the percentage of `user.events` records with `characteristics.has_error == true` among all mobile `user.events` in each bucket. Mobile Crash Rate remains the percentage of `user.sessions` records with `error.has_crash == true`. The error rate measures event share, not the percentage of sessions affected.
+
+For percentage metrics, set Display Unit to Percent (`pct`), keep higher values as worse, and return values on the 0-100 scale. The built-in Error Rate query counts error events and total mobile events per bucket:
+
+```dql
+fetch user.events, from:${from}, to:${to}
+| filter dt.rum.application.type == "mobile"
+| makeTimeseries errors=countIf(characteristics.has_error == true, default:0),
+    events=count(default:0), interval:${interval}, nonempty:true
+| fieldsAdd value=iCollectArray(if(events[] > 0,
+    toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))
+```
+
+The built-in Crash Rate query remains session-based:
 
 ```dql
 fetch user.sessions, from:${from}, to:${to}
 | filter dt.rum.application.type == "mobile"
-| fieldsAdd sessionRate=if(coalesce(error.count, 0) > 0, 100.0, else:0.0)
+| fieldsAdd sessionRate=if(coalesce(error.has_crash, false), 100.0, else:0.0)
 | makeTimeseries value=avg(sessionRate, default:0),
     interval:${interval}, time:start_time,
     from:toTimestamp(${from}), to:toTimestamp(${to}), nonempty:true
 ```
 
-For crash rate, use `if(coalesce(error.has_crash, false), 100.0, else:0.0)` instead. The explicit `default:0` treats no-session buckets as 0% for display/history completeness, not as evidence of healthy traffic. Omit that convention if an undefined rate is required, but history panels reject missing buckets. Recent session data can be incomplete because of ingestion delay.
+Empty buckets display 0% as a no-traffic convention, not proof of healthy traffic. Mobile event data can be delayed or incomplete.
 
-The drill-down query must average the same indicator per frontend, not add percentages:
-
-```dql
-fetch user.sessions, from:${from}, to:${to}
-| filter dt.rum.application.type == "mobile"
-| expand frontend.name
-| filter isNotNull(frontend.name)
-| fieldsAdd sessionRate=if(coalesce(error.count, 0) > 0, 100.0, else:0.0)
-| summarize value=avg(sessionRate), by:{displayName=frontend.name}
-| sort value desc
-```
-
-For per-row history, add `expand frontend.name` and `filter frontend.name == ${row}` before `fieldsAdd` in the main query. For crash-rate drill-down/history, replace the indicator as described above.
-
-For **Per-row dimension DQL**, session percentage queries return `country`, `os`, `numerator` (affected sessions), and `denominator` (all sessions), instead of an already-divided `value`:
+Per-app Error Rate drill-downs and history use the same event formula, filtered by `frontend.name`. For **Per-row dimension DQL**, event-rate queries return `country`, `os`, `numerator` (error events), and `denominator` (all events):
 
 ```dql
-fetch user.sessions, from:${from}, to:${to}
+fetch user.events, from:${from}, to:${to}
 | filter dt.rum.application.type == "mobile"
-| expand frontend.name
 | filter frontend.name == ${row}
-| summarize numerator=countIf(error.count > 0), denominator=count(),
+| summarize numerator=countIf(characteristics.has_error == true), denominator=count(),
     by:{country=geo.country.name, os=os.name}
 | fieldsAdd numerator=toDouble(numerator), denominator=toDouble(denominator)
 ```
 
-For crashes, replace `countIf(error.count > 0)` with `countIf(error.has_crash == true)`. Counts must be numeric, non-negative, and satisfy `numerator <= denominator` in every record. Do not mix count-only and rate records. The app sums numerators and denominators separately for each country/OS, then calculates `100 * numerator / denominator`; it never sums or averages precomputed percentages. Zero-denominator groups are omitted. The legend shows **Rate** and **Session share** separately: donut sizes represent all-session share, not rate. Hover shows affected/total counts; PDF export includes counts and rate.
+For crash-session rates, query `user.sessions` and use `countIf(error.has_crash == true)` with `count()` as the denominator. Counts must be numeric, non-negative, and satisfy `numerator <= denominator` in every record. Do not mix count-only and rate records. The app sums numerators and denominators separately for each country/OS, then calculates `100 * numerator / denominator`; it never sums or averages precomputed percentages. Zero-denominator groups are omitted. The legend shows **Rate** and **Share** separately: donut sizes represent the denominator share (events for Error Rate, sessions for Crash Rate), not the rate. Hover shows numerator/denominator counts; PDF export includes counts and rate.
 
 ### General
 
@@ -707,6 +749,12 @@ For crashes, replace `countIf(error.count > 0)` with `countIf(error.has_crash ==
 |---------|-------------|
 | Default Persona | Which persona loads when you open the app |
 | Auto-Refresh Interval | How often queries re-run (ms). 0 = manual only. 300000 = every 5 minutes |
+
+### Saved Watchpoints
+
+Save a qualifying held-out watchpoint from Deep Dive or All-Bucket Patterns to compare an indicator with later primary-metric spikes. Watchpoints are personal and tied to a persona. They use a fixed historical training baseline and are evaluated on new, non-overlapping data when the app is opened or refreshed, up to the latest 30 days. They are not alerts or scheduled monitors. Missing data, already-elevated primary windows, insufficient history, and query errors are excluded or reported rather than treated as healthy results.
+
+“Holding” and “Weakening” are descriptive heuristics based on new-data lift and precision compared with the historical holdout; they do not prove prediction or cause. Manage entries for all personas in **Settings → Watchpoints**. Select entries and choose **Delete selected**; deletion is immediate. Saving application-filtered watchpoints is not supported.
 
 ---
 
@@ -723,7 +771,7 @@ Add a persona visible to all users:
 
 Once created, each user can independently configure heat metrics, thresholds, and **dimension splits** for a custom persona in their Personal settings.
 
-Use **Settings → All Users → Personas** to rename a built-in or custom persona, or export one persona to a JSON file. Exports include the current user's metrics, thresholds, and links, including unsaved edits. Importing creates a new shared persona without replacing existing personas; an imported built-in persona retains its built-in assessment behavior. The imported configuration is the shared starting point, while subsequent personal metric changes remain per-user. Save changes to publish imports or renames.
+Use **Settings → All Users → Personas** to clone, rename, delete, or export a persona. Deletion affects everyone after **Save Changes**; at least one persona must remain. Removed built-in personas can be restored with their names and personal settings intact. Deleting a custom persona removes its shared definition and the current user's settings, but does not erase other users' personal data. Other users with a deleted selection or default fall back to an available persona. Exports include the current user's metrics, thresholds, and links, including unsaved edits. Importing creates a new shared persona without replacing existing personas; an imported built-in persona retains its built-in assessment behavior. The imported configuration is the shared starting point, while subsequent personal metric changes remain per-user. Save changes to publish these changes.
 
 #### Setting up dimensions for custom personas
 
@@ -796,14 +844,28 @@ fetch dt.davis.problems, from:${from}, to:${to}
 | summarize value=count()
 ```
 
-**RUM conversion funnel step:**
+**Session-based RUM conversion rate:**
 ```dql
 fetch user.events, from:${from}, to:${to}
-| fieldsAdd slot = bin(start_time, ${interval})
-| summarize steps=collectDistinct(view.name), by:{dt.rum.session.id, slot}
-| summarize total=countIf(iAny(steps[] == "/checkout")), by:{slot}
-| fieldsAdd value=toDouble(total)
+| filter frontend.name == "Astroshop"
+| filter dt.rum.user_type == "real_user"
+| filter characteristics.has_navigation or characteristics.has_view_summary or characteristics.has_page_summary
+| filter isNotNull(dt.rum.session.id)
+| makeTimeseries
+    sessions = countDistinctExact(dt.rum.session.id),
+    converted = countDistinctExact(if(
+        matchesPhrase(view.name, "/cart/checkout/") or matchesPhrase(page.name, "/cart/checkout/"),
+        dt.rum.session.id
+    )),
+    interval: ${interval}
+| fieldsAdd value = iCollectArray(if(
+    sessions[] > 0,
+    toDouble(coalesce(converted[], 0)) * 100.0 / toDouble(sessions[]),
+    else: 0.0
+))
 ```
+
+Replace `Astroshop` and the checkout path with values from your application. This calculates distinct converted sessions divided by distinct sessions per bucket, as a percentage from 0 to 100; it is not a sequential funnel. When checking this metric, compare the app's timeframe and application filter with the Notebook query and make sure a saved application-value override does not conflict with the query's explicit app filter.
 
 ### Key field name reference
 
@@ -820,9 +882,9 @@ fetch user.events, from:${from}, to:${to}
 
 ### Timeframe selection
 
-- **Use Last 2 Hours** for active incident investigation. Five-minute buckets give you the granularity to pinpoint exactly when things went wrong.
+- **Use Last 2 Hours** for active incident investigation. Buckets adjust automatically to the window.
 - **Use Last 7 Days** to identify slow-moving degradation — memory leaks, disk fill rates, gradual latency increases that are invisible at 2-hour scale.
-- **Use Yesterday + Today** (switch tabs) to compare today's pattern against the prior day. A similar spike may suggest a scheduled job, but still warrants investigation.
+- **Use Yesterday and Today** in the selector to compare daily patterns. A similar spike may suggest a scheduled job, but still warrants investigation.
 
 ### Heat strip interpretation
 
@@ -914,6 +976,13 @@ This is the recommended flow for using NavigatorIQ during an active incident.
 - Check your **Assessment Thresholds** — they may be set too high for your environment (e.g., a Critical threshold of 50% error rate will not turn red for a 5% error rate).
 - The Z-score model compares each bucket against the window's own mean. If the *entire* window was degraded, all buckets look "normal" relative to each other. Switch to Last 7 Days to get a broader baseline.
 
+### Conversion Rate shows 0% while Notebook shows conversions
+
+- Compare the selected application and exact `from`/`to` range in the app with the Notebook query. Follow the Red's **Bucket** range is only the selected heat bucket; switch to **Timeframe** to use the full selected or zoomed window.
+- Check the conversion metric's application filter field and value override in **Settings → Metrics**. An exact application filter already present in the DQL takes precedence over a conflicting override.
+- Confirm that the DQL returns a numeric `value` timeseries from 0 to 100 and counts converted sessions against the same distinct-session denominator. The example in section 17 calculates a session-based rate, not a sequential funnel.
+- If the query still differs, run the exact configured DQL with the app's selected timeframe and filters in Notebook, then inspect query errors and returned `value` buckets.
+
 ### Davis Problem markers are not appearing
 
 - Davis Problems are queried from `fetch dt.davis.problems` with `event.status == "ACTIVE"`. Confirm there are active problems in your environment's Problems app.
@@ -949,7 +1018,7 @@ This is the recommended flow for using NavigatorIQ during an active incident.
 | DBA | DB Query Volume, Avg/P99 Query Time, Slow Queries, DB Errors, N+1 Queries |
 | Network Admin | Bytes Sent/Received, Packets Sent/Received, Retransmissions |
 | DevOps / CI/CD | Error Count, Response Time, Request Volume, Error Rate, CPU, Memory, Log Errors |
-| Digital Experience | LCP, Duration, TTFB, INP, CLS, Errors, Requests |
+| Digital Experience | LCP, Duration, TTFB, INP, CLS, Errors, Error Rate, Requests |
 | Mobile Experience | Sessions, Errors, Error Rate, Crashes, Crash Rate |
 | K8s | Container CPU and Memory metrics, requests, limits, allocatable capacity, OOMKills |
 

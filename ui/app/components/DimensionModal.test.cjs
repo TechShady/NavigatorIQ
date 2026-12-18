@@ -21,7 +21,9 @@ test("non-additive metric dimensions show actual values as bars, without percent
   loaded.require = id => id === "./PopupWindow" ? {
     PopupWindow: React.forwardRef(({ children }, ref) => React.createElement("div", { ref }, children)),
     PopupCloseButton: props => React.createElement("button", props),
-  } : id === "./escapeHtml" ? require("./escapeHtml.ts") : require(id);
+  } : id === "./escapeHtml" ? require("./escapeHtml.ts")
+    : id === "../conversionValue" ? require("../conversionValue.ts")
+      : require(id);
   loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true },
   }).outputText, filename);
@@ -49,6 +51,13 @@ test("non-additive metric dimensions show actual values as bars, without percent
     assert.equal(document.querySelectorAll("svg[width='184']").length, 2);
     await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "P75").click());
     assert.deepEqual(percentiles, ["P50", "P75"]);
+    await act(async () => root.render(React.createElement(loaded.exports.DimensionModal, {
+      key: "conversion", label: "Conversion Rate", onClose: () => {}, strictData: true,
+      fetchGeo: async () => [{ name: "US", value: 10, numerator: 2, denominator: 10, avg: 20, unit: "%", estimatedValue: 250, estimatedValueCurrency: "USD" }],
+      fetchBrowser: async () => [],
+    })));
+    assert.match(document.body.textContent, /250\.00 USD/);
+    assert.match(document.body.textContent, /assumes one order per converted session/);
     await act(async () => root.render(React.createElement(loaded.exports.DimensionModal, {
       key: "failed", label: "CPU", onClose: () => {}, strictData: true,
       fetchGeo: async () => { throw new Error("Invalid dimension"); },

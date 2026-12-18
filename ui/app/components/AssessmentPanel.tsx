@@ -2,13 +2,13 @@ import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import type { Assessment, AssessmentItem, Trend, HeatBucketDetail, PersonaId, HeatMetricConfig } from "../types";
+import type { Assessment, AssessmentItem, Trend, HeatBucketDetail, PersonaId, HeatMetricConfig, FtrPillSettings } from "../types";
 import type { DavisProblemsResult } from "../queries";
 import { HotnessAssistButton, HotnessAssistPanel } from "./HotnessAssist";
 import { HotnessForecastPanel } from "./HotnessForecastPanel";
 import { HotnessCalendarPanel } from "./HotnessCalendarPanel";
-import { DqlExploreModal, ExploreModal, resolveDeepDiveTarget } from "./ExploreModal";
-import { buildDqlDrilldownQuery } from "../queries";
+import { ConversionExploreModal, DqlExploreModal, ExploreModal, resolveDeepDiveTarget } from "./ExploreModal";
+import { buildConversionDrilldownQuery, buildDqlDrilldownQuery } from "../queries";
 import { selectDeepDiveCandidates } from "../deepDiveAnalysis";
 import { analyzeProblemBuckets } from "../problemAssessment";
 import { DeepDivePanel } from "./DeepDivePanel";
@@ -25,6 +25,7 @@ interface AssessmentPanelProps {
   onForecast?: (item: AssessmentItem) => void;
   bucketMs?: number;
   persona?: PersonaId;
+  personaLabel?: string;
   heatMetrics?: HeatMetricConfig[];
   deploymentBuckets?: boolean[] | null;
   davisProblemCounts?: number[] | null;
@@ -38,6 +39,8 @@ interface AssessmentPanelProps {
   deepDiveRiskZ?: number;
   deepDiveLookback?: number;
   deepDiveAnalysisDays?: number;
+  disableHistoricalTools?: boolean;
+  ftrPills?: FtrPillSettings;
 }
 
 // ─── Drag hook ─────────────────────────────────────────────────────────────
@@ -98,22 +101,25 @@ function AppButton({ label, onClick, color = "#4589FF" }: { label: string; onCli
 // ─── Bucket Diagnosis Panel ─────────────────────────────────────────────────
 
 function BucketDiagPanel({
-  detail, bucketLabel, pos, onDragStart, onClose, heatMetrics, intervalMinutes, from, to, deepDiveRiskZ, deepDiveLookback,
+  detail, bucketLabel, pos, onDragStart, onClose, heatMetrics, personaLabel, intervalMinutes, from, to, deepDiveRiskZ, deepDiveLookback, ftrPills,
 }: {
   detail: HeatBucketDetail; bucketLabel: string;
   pos: { x: number; y: number };
   onDragStart: (e: React.MouseEvent<HTMLDivElement>) => void;
   onClose: () => void;
   heatMetrics?: HeatMetricConfig[];
+  personaLabel: string;
   intervalMinutes?: number;
   from?: string;
   to?: string;
   deepDiveRiskZ: number;
   deepDiveLookback: number;
+  ftrPills?: FtrPillSettings;
 }) {
   const [exploreMetric, setExploreMetric] = useState<
-    | { kind: "metric"; key: string; label: string; dimensionConfig?: { dimensions: string; label?: string }; drilldownLinkTemplate?: string }
-    | { kind: "dql"; query: string; metric: HeatMetricConfig }
+    | { kind: "metric"; key: string; label: string; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"]; dimensionConfig?: { dimensions: string; label?: string }; drilldownLinkTemplate?: string }
+    | { kind: "dql"; query: string; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
+    | { kind: "conversion"; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
     | null
   >(null);
   
@@ -136,6 +142,7 @@ function BucketDiagPanel({
       // High is good — alert when value falls BELOW threshold (no bucket-time scaling for non-count metrics)
       if (cfg.criticalThreshold != null && value <= cfg.criticalThreshold) return "#FF073A";
       if (cfg.warningThreshold != null && value <= cfg.warningThreshold) return "#FFF04D";
+      return "#10B981";
     } else {
       const scale = cfg.thresholdBucketHours ? intervalMinutes / (cfg.thresholdBucketHours * 60) : 1;
       const warn = cfg.warningThreshold != null ? cfg.warningThreshold * scale : null;
@@ -151,11 +158,13 @@ function BucketDiagPanel({
     const zColor = zScore <= 0 ? "#10B981" : levelColor(zScore);
     const tColor = thresholdColor(label, value);
     if (!tColor) return zColor;
+    const config = heatMetrics?.find((metric) => metric.label === label);
+    if (config?.warningThreshold !== undefined && config.criticalThreshold !== undefined && config.warningThreshold > config.criticalThreshold) return tColor;
     return severityRank(tColor) > severityRank(zColor) ? tColor : zColor;
   };
 
   const lc = levelColor(detail.zScore);
-  const perfMetrics = detail.metrics.filter((m) => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore);
+  const perfMetrics = detail.metrics.filter((m) => !m.isTraffic && m.zScore > 0 && thresholdColor(m.label, m.value) !== "#10B981").sort((a, b) => b.zScore - a.zScore);
 
   return createPortal(
     <PopupWindow style={{
@@ -207,14 +216,17 @@ function BucketDiagPanel({
         )}
         {detail.metrics.map((m, i) => {
           const barColor = metricColor(m.label, m.value, m.zScore, m.isTraffic);
-          const barW = m.zScore === 0
-            ? (m.value >= 0 && m.value <= 1 ? Math.round(m.value * 100) : 25)
-            : Math.min(100, Math.abs(m.zScore) / 3 * 100);
           const metric = heatMetrics?.find((hm) => hm.label === m.label);
           const dqlDrilldown = metric && (metric.type === "dql" || metric.dqlQuery?.trim())
             ? buildDqlDrilldownQuery(metric, from ?? "now()-2h", to ?? "now()", `${intervalMinutes ?? 5}m`)
             : undefined;
-          const canExplore = !!dqlDrilldown || (!m.isTraffic && !!m.metricKey);
+          const conversionDimensions = metric?.dimensionConfig?.dimensions?.trim() || "dimension";
+          const conversion = metric && !dqlDrilldown && !!buildConversionDrilldownQuery(metric, conversionDimensions, from ?? "now()-2h", to ?? "now()", `${intervalMinutes ?? 5}m`);
+          const isPercentage = !!conversion || metric?.displayUnit === "pct" || metric?.displaySuffix?.trim() === "%";
+          const barW = isPercentage ? Math.max(0, Math.min(100, m.value)) : m.zScore === 0
+            ? (m.value >= 0 && m.value <= 1 ? Math.round(m.value * 100) : 25)
+            : Math.min(100, Math.abs(m.zScore) / 3 * 100);
+          const canExplore = !!dqlDrilldown || conversion || (!m.isTraffic && !!m.metricKey && !(metric?.type === "dql" || metric?.dqlQuery?.trim()));
           const hasAppLink = !!m.exploreAppPath;
           const openAppLink = () => {
             try { window.open(`${getEnvironmentUrl()}/ui/apps/${m.exploreAppPath}`, "_blank"); }
@@ -229,12 +241,14 @@ function BucketDiagPanel({
                     <button
                       onClick={() => {
                         if (dqlDrilldown && metric) {
-                          setExploreMetric({ kind: "dql", query: dqlDrilldown, metric });
+                          setExploreMetric({ kind: "dql", query: dqlDrilldown, metric, bucketRange: m.bucketRange });
+                        } else if (conversion && metric) {
+                          setExploreMetric({ kind: "conversion", metric, bucketRange: m.bucketRange });
                         } else if (m.metricKey) {
                           const key = metric?.metricKey === "dt.service.request.failure_count" && metric.type === "ratio" && metric.denominatorKey === "dt.service.request.count"
                             ? "dt.service.request.failure_rate"
                             : m.metricKey === "dt.service.response.time" ? "dt.service.request.response_time" : m.metricKey;
-                          setExploreMetric({ kind: "metric", key, label: m.label, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
+                          setExploreMetric({ kind: "metric", key, label: m.label, bucketRange: m.bucketRange, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
                         }
                       }}
                       title={"Follow the red " + String.fromCharCode(8212) + " see impacted entities"}
@@ -254,7 +268,7 @@ function BucketDiagPanel({
                 <span style={{ fontSize: 12, fontWeight: 700, color: barColor }}>{m.displayValue}</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <div style={{ flex: 1, height: 4, background: "rgba(255,255,255,0.08)", borderRadius: 2, overflow: "hidden" }}>
+                <div aria-label={isPercentage ? `${m.label} percentage: ${m.displayValue}` : undefined} style={{ flex: 1, height: 4, background: "rgba(255,255,255,0.08)", borderRadius: 2, overflow: "hidden" }}>
                   <div style={{ width: `${barW}%`, height: "100%", background: barColor, borderRadius: 2, transition: "width 0.3s" }} />
                 </div>
                 <span style={{ fontSize: 11, color: barColor, width: 42, textAlign: "right", fontWeight: 600 }}>
@@ -262,8 +276,9 @@ function BucketDiagPanel({
                 </span>
               </div>
               <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 2 }}>
-                {m.isTraffic ? <>traffic volume vs avg</> : m.zScore > 0 ? <>{String.fromCharCode(8593)} higher than avg {String.fromCharCode(8212)} investigate</> : <>{String.fromCharCode(10003)} within normal range</>}
+                {m.isTraffic ? <>traffic volume vs avg</> : m.zScore > 0 ? <>{m.inverted ? String.fromCharCode(8595) : String.fromCharCode(8593)} {m.inverted ? "lower" : "higher"} than avg {String.fromCharCode(8212)} {barColor === "#10B981" ? "within threshold" : "investigate"}</> : <>{String.fromCharCode(10003)} within normal range</>}
               </div>
+              {canExplore && !m.bucketRange && <div style={{ fontSize: 10, color: "#fbbf24", marginTop: 2 }}>Bucket timestamps unavailable; Follow the Red uses the full timeframe.</div>}
             </div>
           );
         })}
@@ -271,6 +286,7 @@ function BucketDiagPanel({
           <ExploreModal
             metricKey={exploreMetric.key}
             metricLabel={exploreMetric.label}
+            personaLabel={personaLabel}
             from={from ?? "now()-2h"}
             to={to ?? "now()"}
             dimensionConfig={exploreMetric.dimensionConfig}
@@ -278,15 +294,19 @@ function BucketDiagPanel({
             heatMetrics={heatMetrics}
             bucketIndex={detail.bucketIndex}
             bucketMs={(intervalMinutes ?? 5) * 60000}
+            bucketFrom={exploreMetric.bucketRange?.from}
+            bucketTo={exploreMetric.bucketRange?.to}
             riskZ={deepDiveRiskZ}
             lookback={deepDiveLookback}
             analysisDays={computedAnalysisDays}
+            ftrPills={ftrPills}
             onClose={() => setExploreMetric(null)}
           />
         )}
         {exploreMetric?.kind === "dql" && (
-          <DqlExploreModal query={exploreMetric.query} metric={exploreMetric.metric} from={from ?? "now()-2h"} to={to ?? "now()"} onClose={() => setExploreMetric(null)} heatMetrics={heatMetrics} bucketIndex={detail.bucketIndex} bucketMs={(intervalMinutes ?? 5) * 60000} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedAnalysisDays} />
+          <DqlExploreModal query={exploreMetric.query} metric={exploreMetric.metric} personaLabel={personaLabel} from={from ?? "now()-2h"} to={to ?? "now()"} bucketFrom={exploreMetric.bucketRange?.from} bucketTo={exploreMetric.bucketRange?.to} onClose={() => setExploreMetric(null)} heatMetrics={heatMetrics} bucketIndex={detail.bucketIndex} bucketMs={(intervalMinutes ?? 5) * 60000} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedAnalysisDays} ftrPills={ftrPills} />
         )}
+        {exploreMetric?.kind === "conversion" && <ConversionExploreModal metric={exploreMetric.metric} personaLabel={personaLabel} from={from ?? "now()-2h"} to={to ?? "now()"} bucketFrom={exploreMetric.bucketRange?.from} bucketTo={exploreMetric.bucketRange?.to} interval={`${intervalMinutes ?? 5}m`} onClose={() => setExploreMetric(null)} heatMetrics={heatMetrics} bucketIndex={detail.bucketIndex} bucketMs={(intervalMinutes ?? 5) * 60000} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedAnalysisDays} ftrPills={ftrPills} />}
       </div>
       {/* Concurrent signals — other metrics also elevated in this bucket */}
       {(() => {
@@ -362,21 +382,20 @@ function fmtDuration(ms: number): string {
 }
 
 function ClickableHeatStrip({
-  scores, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, from = "now()-2h", to = "now()", onZoomRange, visible,
+  scores, bucketDetails, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, onZoomRange, visible,
 }: {
   scores: number[]; bucketLabel: string; selectedBucket: number | null;
+  bucketDetails: HeatBucketDetail[];
   onSelectBucket: (i: number | null) => void;
   onAssist: () => void;
   onDeepDive: () => void;
-  onForecast: () => void;
+  onForecast?: () => void;
   onCalendar?: () => void;
   persona?: PersonaId;
   deploymentBuckets?: boolean[] | null;
   davisProblemCounts?: number[] | null;
   davisProblems?: DavisProblemsResult | null;
   flashBucket?: number | null;
-  from?: string;
-  to?: string;
   onZoomRange?: (from: string, to: string) => void;
   visible: boolean;
 }) {
@@ -400,10 +419,12 @@ function ClickableHeatStrip({
   // Zoom popup: shown after drag release when range > 1 bucket
   const [zoomPopup, setZoomPopup] = useState<{ startBucket: number; endBucket: number } | null>(null);
 
-  // Compute bucket timestamps from from/to props
-  const fromMs = parseDqlTime(from);
-  const toMs = parseDqlTime(to);
-  const bucketDurMs = scores.length > 0 ? (toMs - fromMs) / scores.length : 0;
+  const zoomBounds = (start: number, end: number) => {
+    const first = bucketDetails[start]?.metrics.find(metric => metric.bucketRange)?.bucketRange;
+    const last = bucketDetails[end]?.metrics.find(metric => metric.bucketRange)?.bucketRange;
+    if (!first || !last) return null;
+    return { from: parseDqlTime(first.from), to: parseDqlTime(last.to) };
+  };
 
   useEffect(() => {
     const handleMouseUp = () => {
@@ -422,13 +443,13 @@ function ClickableHeatStrip({
     return () => window.removeEventListener("mouseup", handleMouseUp);
   }, [dragStart, dragEnd, selectedBucket]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleZoomConfirm = useCallback(() => {
+  const handleZoomConfirm = () => {
     if (!zoomPopup || !onZoomRange) return;
-    const zFromMs = fromMs + zoomPopup.startBucket * bucketDurMs;
-    const zToMs = fromMs + (zoomPopup.endBucket + 1) * bucketDurMs;
-    onZoomRange(new Date(zFromMs).toISOString(), new Date(zToMs).toISOString());
+    const bounds = zoomBounds(zoomPopup.startBucket, zoomPopup.endBucket);
+    if (!bounds) return;
+    onZoomRange(new Date(bounds.from).toISOString(), new Date(bounds.to).toISOString());
     setZoomPopup(null);
-  }, [zoomPopup, onZoomRange, fromMs, bucketDurMs]);
+  };
 
   // Dense view: use dots instead of numbers when bars are too narrow to show text
   const useDots = scores.length > 30;
@@ -490,7 +511,7 @@ function ClickableHeatStrip({
               📅 Heatmap
             </button>
           )}
-          <button
+          {onForecast && <button
             onClick={onForecast}
             onMouseEnter={() => setForecastHover(true)}
             onMouseLeave={() => setForecastHover(false)}
@@ -503,7 +524,7 @@ function ClickableHeatStrip({
             }}
           >
             📈 Forecast
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -603,23 +624,23 @@ function ClickableHeatStrip({
 
       {/* Zoom popup — appears after drag-select of a range */}
       {zoomPopup && (() => {
-        const zFromMs = fromMs + zoomPopup.startBucket * bucketDurMs;
-        const zToMs = fromMs + (zoomPopup.endBucket + 1) * bucketDurMs;
-        const dur = zToMs - zFromMs;
+        const bounds = zoomBounds(zoomPopup.startBucket, zoomPopup.endBucket);
+        const dur = bounds ? bounds.to - bounds.from : 0;
         const bucketCount = zoomPopup.endBucket - zoomPopup.startBucket + 1;
         return (
           <div style={{ marginTop: 6, padding: "10px 14px", background: "rgba(10,15,30,0.97)", border: "1px solid rgba(69,137,255,0.45)", borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, boxShadow: "0 4px 24px rgba(0,0,0,0.6)" }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,0.85)" }}>
-                {fmtZoomTime(zFromMs)} {String.fromCharCode(8212)} {fmtZoomTime(zToMs)}
-                <span style={{ marginLeft: 8, fontSize: 11, color: "rgba(255,255,255,0.4)", fontWeight: 400 }}>({fmtDuration(dur)})</span>
+                {bounds ? <>{fmtZoomTime(bounds.from)} {String.fromCharCode(8212)} {fmtZoomTime(bounds.to)}
+                  <span style={{ marginLeft: 8, fontSize: 11, color: "rgba(255,255,255,0.4)", fontWeight: 400 }}>({fmtDuration(dur)})</span></> : "Bucket timestamps unavailable; zoom is not available."}
               </div>
+              {!bounds && <div style={{ fontSize: 11, color: "rgba(255,255,255,0.6)", marginTop: 4 }}>You can still click an individual bucket to investigate, or select a shorter timeframe for a closer view.</div>}
               <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>
                 {bucketCount} bucket{bucketCount !== 1 ? "s" : ""} selected
               </div>
             </div>
             <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-              {onZoomRange && (
+              {onZoomRange && bounds && (
                 <button
                   onClick={handleZoomConfirm}
                   style={{ display: "flex", alignItems: "center", gap: 6, background: "rgba(69,137,255,0.2)", border: "1px solid rgba(69,137,255,0.6)", borderRadius: 6, color: "#7ab4ff", fontSize: 12, fontWeight: 700, padding: "5px 14px", cursor: "pointer" }}
@@ -868,6 +889,7 @@ function AssessmentItemRow({ item, onForecast, index, onUpdateThreshold }: {
             />
           )}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+            {onForecast && item.metricLabel && item.sparkline && item.sparkline.length >= 2 && <AppButton label="Forecast" onClick={() => onForecast(item)} color="#4589FF" />}
             {item.builtinAppPath && <AppButton label={item.builtinAppLabel ?? "Open App"} onClick={() => openApp(item.builtinAppPath!)} color="#4589FF" />}
             {item.customApp && <AppButton label={item.customApp.tab ? `${item.customApp.label} → ${item.customApp.tab}` : item.customApp.label} onClick={() => openApp(item.customApp!.appPath, item.customApp!.tab)} color="#7C3AED" />}
           </div>
@@ -1275,7 +1297,7 @@ function SectionHeader({ title, description, expanded, controls, onToggle, summa
   );
 }
 
-export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays }: AssessmentPanelProps) {
+export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills }: AssessmentPanelProps) {
   const watchpointContext = useWatchpoints();
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -1384,19 +1406,18 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
       {hasHeat && (
         <ClickableHeatStrip
           scores={assessment.heatScores}
+          bucketDetails={assessment.bucketDetails}
           bucketLabel={assessment.bucketLabel}
           selectedBucket={selectedBucket}
           onSelectBucket={handleSelectBucket}
           onAssist={() => setAssistOpen(true)}
           onDeepDive={() => { setPriorityCandidate(null); setDeepDiveOpen(true); }}
-          onForecast={() => setForecastOpen(true)}
-          onCalendar={() => setCalendarOpen(true)}
+          onForecast={disableHistoricalTools ? undefined : () => setForecastOpen(true)}
+          onCalendar={disableHistoricalTools ? undefined : () => setCalendarOpen(true)}
           deploymentBuckets={deploymentBuckets}
           davisProblemCounts={davisProblemCounts}
           davisProblems={davisProblems}
           flashBucket={flashBucket}
-          from={from}
-          to={to}
           onZoomRange={onZoomRange}
           visible={activityOpen}
         />
@@ -1490,11 +1511,13 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
           onDragStart={diagDrag.onDragStart}
           onClose={() => { setDiagOpen(false); setSelectedBucket(null); }}
           heatMetrics={heatMetrics}
+          personaLabel={personaLabel}
           intervalMinutes={Math.round(bucketMs / 60000)}
           from={from}
           to={to}
           deepDiveRiskZ={deepDiveRiskZ}
           deepDiveLookback={deepDiveLookback}
+          ftrPills={ftrPills}
         />
       )}
 

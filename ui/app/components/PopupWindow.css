@@ -23,6 +23,8 @@
 .iq-popup-toggle:hover { background: rgba(128, 128, 128, 0.3); }
 .iq-popup-toggle:focus-visible { outline: 2px solid #4589ff; outline-offset: 2px; }
 .iq-popup-toggle svg { width: 18px; height: 18px; }
+.iq-popup-window [data-popup-drag-handle] { cursor: move; user-select: none; }
+.iq-popup-window [data-popup-drag-handle] :is(button, a, input, select, textarea) { cursor: pointer; }
 
 .iq-popup-window.iq-popup-maximized {
   position: fixed !important;
@@ -44,12 +46,14 @@
   user-select: text !important;
 }
 
+.iq-popup-maximized [data-popup-drag-handle] { cursor: default !important; }
 .iq-popup-maximized > * { flex-shrink: 0; }
 .iq-popup-maximized :is(div, span, p, h2, h3) { min-width: 0; overflow-wrap: anywhere; }
 .iq-popup-maximized [style*="overflow"] {
   min-height: 0 !important;
   max-height: none !important;
 }
+.iq-popup-maximized .iq-application-options { max-height: 240px !important; }
 .iq-popup-maximized [style*="cursor: move"] { cursor: default !important; }
 .iq-popup-maximized [style*="cursor: grab"] { cursor: default !important; }
 .iq-popup-maximized [style*="-resize"] { display: none !important; }

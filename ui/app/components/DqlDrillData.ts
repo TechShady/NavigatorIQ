@@ -1,7 +1,9 @@
 import { queryExecutionClient } from "@dynatrace-sdk/client-query";
+import type { FilterSegments } from "@dynatrace-sdk/client-query";
 import type { HeatMetricConfig } from "../types";
 import { DEFAULT_HEAT_METRICS } from "../constants";
 import { buildDqlDetailQuery, buildMobileErrorDetailQuery, buildMobileSessionDetailQuery, dqlHistoryChunks, parseDqlHistory, parseMetricTimeline, resolveDqlTimeframeEnd } from "../queries";
+import { HistoryScanLimitError, isScanLimitNotification } from "./HistoryChunkRetry";
 
 export interface DqlDrillContext {
   metric: HeatMetricConfig;
@@ -17,8 +19,15 @@ export function usesMobileSessionRows(ctx: DqlDrillContext): boolean {
   return ctx.mobileSession || DEFAULT_HEAT_METRICS.mobile.some(metric => metric.drilldownQuery === ctx.metric.drilldownQuery);
 }
 
-export async function executeDetailQuery(query: string, requireComplete = false): Promise<Record<string, unknown>[]> {
-  const start = await queryExecutionClient.queryExecute({ body: { query, requestTimeoutMilliseconds: 30000 } });
+export type DetailQuery = (query: string, requireComplete?: boolean) => Promise<Record<string, unknown>[]>;
+
+export function createDetailQuery(segments: FilterSegments): DetailQuery {
+  const snapshot = segments.map(segment => ({ ...segment, ...(segment.variables ? { variables: segment.variables.map(variable => ({ ...variable, values: [...variable.values] })) } : {}) }));
+  return (query, requireComplete) => executeDetailQuery(query, requireComplete, snapshot);
+}
+
+export async function executeDetailQuery(query: string, requireComplete = false, filterSegments?: FilterSegments): Promise<Record<string, unknown>[]> {
+  const start = await queryExecutionClient.queryExecute({ body: { query, requestTimeoutMilliseconds: 30000, ...(filterSegments?.length ? { filterSegments } : {}) } });
   let response = start;
   const deadline = Date.now() + 180000;
   while (response.state === "RUNNING" || response.state === "NOT_STARTED") {
@@ -32,14 +41,17 @@ export async function executeDetailQuery(query: string, requireComplete = false)
     const metadata = response.result.metadata.grail;
     const warnings = metadata?.notifications?.filter(notification => notification.severity === "WARN" || notification.severity === "ERROR"
       || /LIMIT|TRUNCAT|SAMPL|PARTIAL/i.test(notification.notificationType ?? ""));
-    if (metadata?.sampled || warnings?.length)
-      throw new Error(`Query completeness could not be established: ${warnings?.map(warning => warning.message ?? warning.notificationType).join("; ") || "sampled result"}`);
+    if (metadata?.sampled || warnings?.length) {
+      const message = `Query completeness could not be established: ${warnings?.map(warning => warning.message ?? warning.notificationType).join("; ") || "sampled result"}`;
+      if (!metadata?.sampled && warnings?.length && warnings.every(isScanLimitNotification)) throw new HistoryScanLimitError(message);
+      throw new Error(message);
+    }
   }
   if (response.result.records.some(record => record === null)) throw new Error("Query returned an invalid record.");
   return response.result.records.filter((record): record is NonNullable<typeof record> => record !== null);
 }
 
-export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes: number): Promise<{ values: number[]; bucketMs: number; startMs: number; endMs: number }> {
+export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes: number, execute: DetailQuery = executeDetailQuery): Promise<{ values: number[]; bucketMs: number; startMs: number; endMs: number }> {
   const bucketMs = minutes * 60000;
   const now = Date.now();
   const selectedEnd = resolveDqlTimeframeEnd(ctx.to, now);
@@ -56,23 +68,23 @@ export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes:
       : ctx.errorFrontend && ctx.errorType !== undefined
         ? buildMobileErrorDetailQuery(ctx.errorFrontend, ctx.errorType, from, to, "history", interval)
         : ctx.metric.drilldownHistoryQuery?.trim()
-          ? buildDqlDetailQuery(ctx.metric.drilldownHistoryQuery, ctx.row, from, to, interval)
+          ? buildDqlDetailQuery(ctx.metric.drilldownHistoryQuery, ctx.row, from, to, interval, ctx.metric)
           : undefined;
     if (!query) throw new Error("Configure a per-row history DQL query in metric settings.");
-    const records = await executeDetailQuery(query);
+    const records = await execute(query);
     values.push(...parseDqlHistory(records, chunkStart, chunkEnd, bucketMs));
   }
   return { values: parseMetricTimeline(values, ctx.metric.displayUnit), bucketMs, startMs, endMs };
 }
 
-export async function getDqlDimensions(ctx: DqlDrillContext): Promise<Record<string, unknown>[]> {
+export async function getDqlDimensions(ctx: DqlDrillContext, execute: DetailQuery = executeDetailQuery): Promise<Record<string, unknown>[]> {
   const query = ctx.mobileSession
     ? buildMobileSessionDetailQuery(ctx.row, ctx.from, ctx.to, "dimension")
     : ctx.errorFrontend && ctx.errorType !== undefined
       ? buildMobileErrorDetailQuery(ctx.errorFrontend, ctx.errorType, ctx.from, ctx.to, "dimension")
       : ctx.metric.drilldownDimensionQuery?.trim()
-        ? buildDqlDetailQuery(ctx.metric.drilldownDimensionQuery, ctx.row, ctx.from, ctx.to)
+        ? buildDqlDetailQuery(ctx.metric.drilldownDimensionQuery, ctx.row, ctx.from, ctx.to, undefined, ctx.metric)
         : undefined;
   if (!query) throw new Error("Configure a per-row dimension DQL query in metric settings.");
-  return executeDetailQuery(query);
+  return execute(query);
 }

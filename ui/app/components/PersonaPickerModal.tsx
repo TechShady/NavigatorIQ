@@ -1,5 +1,5 @@
 import { PopupWindow, PopupToggle } from "./PopupWindow";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useUserAppState, useSetUserAppState } from "@dynatrace-sdk/react-hooks";
 import type { PersonaDef, PersonaId } from "../types";
 import type { PersonaHealthStatus } from "./PersonaHealthProbe";
@@ -9,9 +9,11 @@ interface PersonaPickerModalProps {
   appVersion: string;
   whatsNew: string[];
   personas: PersonaDef[];
+  settingsReady: boolean;
   defaultPersonaId?: PersonaId;
   onApply: (personaId: PersonaId) => void;
   personaHealth?: Record<string, PersonaHealthStatus>;
+  skipInitialWelcome?: boolean;
 }
 
 const APP_NAME = "NavigatorIQ Launcher";
@@ -19,7 +21,7 @@ const APP_DESC = "Persona-driven operational intelligence for Dynatrace. Select 
 const REPO_URL = "https://github.com/TechShady/NavigatorIQ";
 const BLUE = "#4589FF";
 
-export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPersonaId = "developer", onApply, personaHealth }: PersonaPickerModalProps) {
+export function PersonaPickerModal({ appVersion, whatsNew, personas, settingsReady, defaultPersonaId = "developer", onApply, personaHealth, skipInitialWelcome = false }: PersonaPickerModalProps) {
   const everKey = "iq-persona-ever";
 
   const everState = useUserAppState({ key: everKey });
@@ -29,25 +31,28 @@ export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPers
   const [isNewUser, setIsNewUser] = useState(true);
   const [selectedId, setSelectedId] = useState<PersonaId>(defaultPersonaId);
   const [hoverBtn, setHoverBtn] = useState(false);
+  const initialized = useRef(false);
 
   useEffect(() => {
-    if (everState.isLoading) return;
+    if (skipInitialWelcome || !settingsReady || everState.isLoading || initialized.current) return;
+    initialized.current = true;
+    if (personas.length === 1) return;
     const prevPersona = everState.data?.value as PersonaId | undefined;
     setIsNewUser(!prevPersona);
     if (prevPersona) setSelectedId(prevPersona);
     else setSelectedId(defaultPersonaId);
     setVisible(true);
-  }, [everState.isLoading, everState.data?.value, defaultPersonaId]);
+  }, [settingsReady, personas.length, everState.isLoading, everState.data?.value, defaultPersonaId, skipInitialWelcome]);
 
   const handleContinue = () => {
-    saveState({ key: everKey, body: { value: selectedId } });
-    onApply(selectedId);
+    saveState({ key: everKey, body: { value: selected.id } });
+    onApply(selected.id);
     setVisible(false);
   };
 
-  if (!visible) return null;
+  if (!visible || personas.length === 1) return null;
 
-  const selected = personas.find((p) => p.id === selectedId) ?? personas[0];
+  const selected = personas.find((p) => p.id === selectedId) ?? personas.find((p) => p.id === defaultPersonaId) ?? personas[0];
   const selectedStatus = personaHealth?.[selected.id];
   const loadingCount = personas.filter((p) => !personaHealth?.[p.id] || personaHealth[p.id].state === "loading").length;
 
@@ -56,7 +61,7 @@ export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPers
       <style>{`@keyframes iq-ppmodal-in { from { opacity:0; transform:translateY(-20px) scale(0.97); } to { opacity:1; transform:none; } }`}</style>
       <PopupWindow style={{ background: "rgba(10,14,28,0.98)", border: "1px solid rgba(69,137,255,0.3)", borderTop: "3px solid #4589FF", borderRadius: 14, width: "100%", maxWidth: 1200, maxHeight: "calc(100dvh - 48px)", boxSizing: "border-box", boxShadow: "0 24px 80px rgba(0,0,0,0.85),0 0 40px rgba(69,137,255,0.08)", animation: "iq-ppmodal-in 0.3s cubic-bezier(0.34,1.2,0.64,1)", overflowX: "hidden", overflowY: "auto", fontFamily: '"Inter",system-ui,sans-serif' }}>
         {/* Header */}
-        <div style={{ background: "linear-gradient(135deg,rgba(69,137,255,0.1) 0%,rgba(69,137,255,0.03) 100%)", borderBottom: "1px solid rgba(69,137,255,0.18)", padding: "28px 32px 22px" }}>
+        <div data-popup-drag-handle style={{ background: "linear-gradient(135deg,rgba(69,137,255,0.1) 0%,rgba(69,137,255,0.03) 100%)", borderBottom: "1px solid rgba(69,137,255,0.18)", padding: "28px 32px 22px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6 }}>
             <div style={{ fontSize: 28 }}>🧭</div>
             <div>
@@ -91,7 +96,7 @@ export function PersonaPickerModal({ appVersion, whatsNew, personas, defaultPers
             {loadingCount > 0 && <div role="status" style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 10, fontSize: 11, color: "#a9c9ff" }}><PersonaHealthIndicator /> Checking persona health ({loadingCount} remaining)</div>}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
               {personas.map((p) => {
-                const active = selectedId === p.id;
+                const active = selected.id === p.id;
                 const status = personaHealth?.[p.id];
                 return (
                   <button key={p.id} onClick={() => setSelectedId(p.id)} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "flex-start", padding: "10px 12px", borderRadius: 8, cursor: "pointer", background: active ? "rgba(69,137,255,0.18)" : "rgba(255,255,255,0.04)", border: `1px solid ${active ? "rgba(69,137,255,0.6)" : "rgba(255,255,255,0.1)"}`, color: "#fff", textAlign: "left", transition: "all 0.15s", boxShadow: active ? "0 0 12px rgba(69,137,255,0.15)" : "none" }}>

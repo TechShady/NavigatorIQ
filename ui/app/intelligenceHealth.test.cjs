@@ -37,3 +37,26 @@ test("assessment applies configured health boundaries without changing its score
   assert.equal(customized.healthScore, 60);
   assert.equal(customized.overallHealth, "yellow");
 });
+
+test("healthy inverted metrics do not create hot buckets but below-threshold drops do", () => {
+  const config = { label: "Conversion Rate", warningThreshold: 50, criticalThreshold: 30 };
+  const make = values => loaded.exports.computeAssessment({}, {}, "digital", {}, { label: "test" },
+    [{ label: config.label, timeline: values, inverted: true, fmt: String }], [config]);
+  const healthy = make([92.31, 99, 99, 99, 99, 99, 99, 99]);
+  assert.equal(healthy.heatScores[0], 0);
+  assert.ok(healthy.bucketDetails[0].metrics[0].zScore > 0);
+  assert.equal(healthy.bucketDetails[0].metrics[0].inverted, true);
+  const low = make([25, 99, 99, 99, 99, 99, 99, 99]);
+  assert.ok(low.heatScores[0] > 1);
+});
+
+test("bucket details preserve each metric's returned boundaries after dropping the last bucket", () => {
+  const start = Date.parse("2026-12-11T00:00:00Z");
+  const make = (label, offset) => ({ label, timeline: [1, 2, 3, 4], fmt: String, timeframe: { startMs: start + offset, endMs: start + offset + 1200000 } });
+  const assessment = loaded.exports.computeAssessment({}, {}, "developer", {}, { label: "test" }, [make("A", 0), make("B", 60000)], []);
+  assert.equal(assessment.bucketDetails.length, 3);
+  assert.deepEqual(assessment.bucketDetails[2].metrics.map(m => m.bucketRange), [
+    { from: '"2026-12-11T00:10:00.000Z"', to: '"2026-12-11T00:15:00.000Z"' },
+    { from: '"2026-12-11T00:11:00.000Z"', to: '"2026-12-11T00:16:00.000Z"' },
+  ]);
+});

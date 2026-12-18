@@ -1,17 +1,75 @@
-import type { PersonaDef, PersonaId, AppLink, ThresholdConfig, TimeframeTab, TimeframeInfo, HeatMetricConfig, DimensionConfig } from "./types";
+import type { PersonaDef, PersonaId, AppLink, ThresholdConfig, HeatMetricConfig, DimensionConfig, SavedSettings, FtrPillId, FtrPillSettings } from "./types";
+import appConfig from "../../app.config.json" with { type: "json" };
 
-export const APP_VERSION = "0.4.164";
+export const APP_VERSION = appConfig.app.version;
 export const REPO_URL = "https://github.com/TechShady/NavigatorIQ";
 export const STATE_PREFIX = "iq";
 
 export const NOOP_QUERY = "fetch logs | limit 0";
 
+export const FTR_PILLS: { id: FtrPillId; label: string }[] = [
+  { id: "open", label: "Open in Dynatrace" }, { id: "forecast", label: "Forecast" },
+  { id: "diagnose", label: "Diagnose" }, { id: "deepDive", label: "Deep Dive" },
+  { id: "baseline", label: "Baseline" }, { id: "heatmap", label: "Heatmap" },
+  { id: "dimension", label: "Dimension" }, { id: "impact", label: "Impact" },
+  { id: "anomaly", label: "Anomaly" }, { id: "simulate", label: "Simulate" },
+  { id: "skills", label: "Skills" },
+];
+
+export function resolveFtrPills(settings?: FtrPillSettings): FtrPillSettings {
+  const ids = FTR_PILLS.map(pill => pill.id);
+  const isPill = (id: unknown): id is FtrPillId => typeof id === "string" && ids.some(known => known === id);
+  const order = Array.isArray(settings?.order) ? settings.order.filter(isPill) : [];
+  const hidden = Array.isArray(settings?.hidden) ? settings.hidden.filter(isPill) : [];
+  return { order: [...new Set([...order, ...ids])], hidden: [...new Set(hidden)] };
+}
+
 export const IQ_WHATS_NEW: string[] = [
-  "Rename personas and import or export individual persona configurations",
-  "Deep Dive adds an executive summary and held-out watchpoint evaluation",
-  "Deep Dive adds an episode explorer and confidence intervals",
-  "Download the detailed Deep Dive overview from Help",
-  "Deep Dive pills now feature a microscope icon",
+  "Open the current tenant's Knowledgebase App from Follow the Red Skills to upload a downloaded skill",
+  "Choose preset or custom timeframes with adaptive heat buckets and a confirmation for ranges over seven days",
+  "Filter persona queries and investigations by Dynatrace segments from the main header",
+  "Follow the Red Skills creates a downloadable Copilot or Claude Code investigation skill for each row",
+  "Follow the Red and Impact share fixed time ranges and use returned heat-bucket timestamps",
+  "Impact retries oversized trace-call joins by callee service while preserving request coverage",
+  "Simulation automatically retries scan-limited history in smaller hourly-aligned windows",
+  "Export Simulate scenarios, evidence and charts as a printable PDF",
+  "Simulation explains unavailable scenarios alongside the result and identifies failed evidence checks",
+  "DBA Impact explores calling-service topology; Network Impact uses verified host topology",
+  "DBA and Network simulation use scoped database-trace and host-network traffic proxies",
+  "DBA and Network Follow the Red rows include scoped history and dimension queries",
+  "DBA and Network metrics include built-in Follow the Red breakdowns",
+  "Simulation loads metric and traffic history concurrently, with a prominent spinner and clearer coverage requirements",
+  "Simulation charts expand their axes for large scenarios and explain incomplete or invalid predictions",
+  "Follow the Red and Impact use Smartscape identities and names for supported entities",
+  "Host simulation uses host NIC received-byte history as its traffic proxy",
+  "Simulation charts label both axes and compare observed and scenario values; frontend history uses smaller query chunks",
+  "Simulate uses independent 30, 60 or 90-day history and compares recent versus earlier correlation",
+  "Launch directly into the remaining persona when all others have been removed",
+  "Simulate traffic scenarios for Follow the Red rows using scoped history and evidence checks",
+  "Personalize Follow the Red pill visibility and order in General settings",
+  "Impact maps incoming and outgoing calls across entity types, including hosts",
+  "Mobile Impact shows verified frontend topology and flags events missing frontend IDs",
+  "Search inside Digital and Mobile Experience application dropdowns in Settings",
+  "Delete shared personas and restore built-in personas from Settings",
+  "Diagnose displays Dynatrace Intelligence only when enabled in General settings",
+  "Diagnose PDF reports include the current Dynatrace Intelligence analysis",
+  "Export Impact as a printable PDF, including displayed blast-radius charts and expanded hop analysis",
+  "Mobile and custom DQL Diagnose now include Dynatrace Intelligence guidance using the selected row and measured history",
+  "Mobile Impact shows recorded session errors and crashes, with blast radius when frontend identity and relationships are verified",
+  "Follow the Red defaults to the selected bucket, with a Timeframe option",
+  "Metric forecasts exclude partial boundary buckets and preserve missing time intervals",
+  "Impact prioritizes operational Smartscape links, flags omitted relationships, and supports deeper hop exploration",
+  "Expand Impact hop analysis for per-hop summaries, flow, ranked paths, trends, and evidence coverage",
+  "Drag popup title bars to reposition windows without covering off-screen details",
+  "Follow the Red Diagnose adds animated, persona- and entity-aware Dynatrace Intelligence guidance",
+  "Impact compares conversion outcomes for sessions with errors on selected app pages",
+  "Filter Digital Experience clones, break down conversion, and open custom DQL rows in the configured app",
+  "Track Digital Experience error rate alongside error count",
+  "Calculate Mobile Experience Error Rate from error events rather than affected sessions",
+  "Filter Mobile Experience to mobile apps and estimate conversion value with AOV",
+  "Clone, rename, import, and export personas",
+  "Deep Dive adds All-Bucket Patterns, episode exploration, confidence intervals, and summaries",
+  "Save and evaluate held-out watchpoints; review problem and deployment assessments",
 ];
 
 export const PERSONAS: PersonaDef[] = [
@@ -62,14 +120,14 @@ export const PERSONAS: PersonaDef[] = [
     label: "Digital Experience",
     icon: "📊",
     description: "User experience & business KPIs",
-    tabSummary: "Session error rates, Core Web Vitals (LCP, CLS, INP), Apdex, Synthetic failures. Recommendations link to Digital Experience, Session Replay, and User Journey apps.",
+    tabSummary: "RUM error rates, Core Web Vitals (LCP, CLS, INP), Apdex, Synthetic failures. Recommendations link to Digital Experience, Session Replay, and User Journey apps.",
   },
   {
     id: "mobile",
     label: "Mobile Experience",
     icon: "📱",
     description: "Mobile sessions, errors & crashes",
-    tabSummary: "Mobile session counts, errors, session error rate, crash-session counts, and session crash rate. Includes per-app Follow the Red, history, and country/OS breakdowns.",
+    tabSummary: "Mobile session counts, errors, event error rate, crash-session counts, and session crash rate. Includes per-app Follow the Red, history, and country/OS breakdowns.",
   },
   {
     id: "devops",
@@ -79,6 +137,15 @@ export const PERSONAS: PersonaDef[] = [
     tabSummary: "Deployment events, workflow failures, release issues. Recommendations link to Workflows, Releases, Kubernetes, and OpenPipeline apps.",
   },
 ];
+
+export function availablePersonas(settings: Pick<SavedSettings, "customPersonas" | "personaLabels" | "deletedBuiltInPersonas">): PersonaDef[] {
+  const deleted = new Set(settings.deletedBuiltInPersonas ?? []);
+  const personas = [
+    ...PERSONAS.filter(persona => !deleted.has(persona.id)).map(persona => ({ ...persona, label: settings.personaLabels?.[persona.id] ?? persona.label })),
+    ...(settings.customPersonas ?? []),
+  ];
+  return personas.length ? personas : [PERSONAS[0]];
+}
 
 export const DEFAULT_APP_LINKS: Record<PersonaId, AppLink[]> = {
   developer: [
@@ -168,24 +235,24 @@ const N1_DQL_QUERY = `fetch spans, from:\${from}, to:\${to}
 | sort slot asc`;
 
 const CHATTY_DQL_QUERY = `fetch spans, from:\${from}, to:\${to}
-| filter isNotNull(dt.entity.service)
-| fieldsAdd slot = bin(start_time, \${interval}), svc = entityName(dt.entity.service)
+| filter isNotNull(dt.smartscape.service)
+| fieldsAdd slot = bin(start_time, \${interval}), svc = coalesce(getNodeName(dt.smartscape.service), toString(dt.smartscape.service))
 | summarize calls = count(), by: {slot, svc}
 | filter calls > 100
 | summarize value = count(), by: {slot}
 | sort slot asc`;
 
 const CIRCULAR_DQL_QUERY = `fetch spans, from:\${from}, to:\${to}
-| filter isNotNull(dt.entity.service)
-| fieldsAdd slot = bin(start_time, \${interval}), svc = entityName(dt.entity.service), tid = toString(trace.id)
+| filter isNotNull(dt.smartscape.service)
+| fieldsAdd slot = bin(start_time, \${interval}), svc = coalesce(getNodeName(dt.smartscape.service), toString(dt.smartscape.service)), tid = toString(trace.id)
 | summarize appearances = count(), by: {slot, tid, svc}
 | filter appearances > 1
 | summarize value = countDistinct(svc), by: {slot}
 | sort slot asc`;
 
 const SLOW_DQL_QUERY = `fetch spans, from:\${from}, to:\${to}
-| filter isNotNull(dt.entity.service)
-| fieldsAdd slot = bin(start_time, \${interval}), svc = entityName(dt.entity.service), dur_ms = toDouble(duration) / 1000000.0
+| filter isNotNull(dt.smartscape.service)
+| fieldsAdd slot = bin(start_time, \${interval}), svc = coalesce(getNodeName(dt.smartscape.service), toString(dt.smartscape.service)), dur_ms = toDouble(duration) / 1000000.0
 | summarize avg_dur = avg(dur_ms), p99_dur = percentile(dur_ms, 99), total_spans = count(), by: {slot, svc}
 | fieldsAdd variance_ratio = p99_dur / avg_dur
 | filter variance_ratio > 5 and total_spans > 10
@@ -213,6 +280,83 @@ const DB_ERRORS_DQL = `fetch spans, from:\${from}, to:\${to}
 | filter isNotNull(db.system)
 | filter otel.status_code == "ERROR"
 | makeTimeseries value=count(), interval:\${interval}`;
+
+function databaseDrilldown(aggregation: string): string {
+  return `fetch spans, from:\${from}, to:\${to}
+| filter isNotNull(db.system)
+| summarize value=${aggregation}, by:{db.system, db.namespace}
+| fieldsAdd displayName=concat(toString(db.system), " / ", coalesce(toString(db.namespace), "Unknown database"))
+| filter isNotNull(value)
+| sort value desc
+| limit 50
+| fields displayName, value`;
+}
+
+const DB_N1_DRILLDOWN = `fetch spans, from:\${from}, to:\${to}
+| filter db.system != "null"
+| summarize repeated=sum(if(aggregation.count > 1, aggregation.count)), groups=countIf(aggregation.count > 1), by:{db.system, db.namespace}
+| fieldsAdd displayName=concat(toString(db.system), " / ", coalesce(toString(db.namespace), "Unknown database")),
+            value=toDouble(repeated) - toDouble(groups)
+| filter isNotNull(value)
+| sort value desc
+| limit 50
+| fields displayName, value`;
+
+function networkDrilldown(metricKey: string): string {
+  return `timeseries value=sum(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{dt.smartscape.host}
+| filter isNotNull(dt.smartscape.host) and isNotNull(value)
+| fields displayName=concat(coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), " [", toString(dt.smartscape.host), "]"), entityId=toString(dt.smartscape.host), value
+| sort value desc
+| limit 50`;
+}
+
+const DB_ROW = `concat(toString(db.system), " / ", coalesce(toString(db.namespace), "Unknown database"))`;
+const NETWORK_ROW = `concat(coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), " [", toString(dt.smartscape.host), "]")`;
+
+export function databaseRowFilter(row: string): string {
+  return `isNotNull(db.system) and ${DB_ROW} == ${JSON.stringify(row)}`;
+}
+
+function databaseDetails(historyAggregation: string, dimensionAggregation: string, n1 = false): Partial<HeatMetricConfig> {
+  const row = `fetch spans, from:\${from}, to:\${to}
+| filter ${n1 ? 'db.system != "null"' : "isNotNull(db.system)"}
+| filter ${DB_ROW} == \${row}`;
+  const dimensions = n1
+    ? `| summarize repeated=sum(if(aggregation.count > 1, toDouble(aggregation.count), else:0.0)), groups=countIf(aggregation.count > 1), by:{country, os}
+| fieldsAdd value=repeated - toDouble(groups)`
+    : `| summarize value=${dimensionAggregation}, by:{country, os}`;
+  return {
+    dimensionConfig: { dimensions: "db.system, db.namespace", label: "by Database system & namespace" },
+    drilldownHistoryQuery: `${row}
+| makeTimeseries ${historyAggregation}, interval:\${interval}, time:start_time, from:toTimestamp(\${from}), to:toTimestamp(\${to})
+| fieldsAdd value=${n1 ? "repeated[] - toDouble(groups[])" : "toDouble(value[])"}`,
+    drilldownDimensionQuery: `${row}
+| fieldsAdd country=coalesce(toString(db.operation.name), "Unknown operation"), os=coalesce(getNodeName(dt.smartscape.service), toString(dt.smartscape.service), "Unknown service")
+${dimensions}
+| filter isNotNull(value)
+| fields country, os, value`,
+    drilldownDimensionFirstLabel: n1 ? "Operation · repeated-span proxy" : "Operation · observed spans",
+    drilldownDimensionSecondLabel: n1 ? "Service · repeated-span proxy" : "Service · observed spans",
+    drilldownDimensionDisplayUnit: "count",
+  };
+}
+
+function networkDetails(metricKey: string): Partial<HeatMetricConfig> {
+  return {
+    dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" },
+    drilldownHistoryQuery: `timeseries value=sum(${metricKey}), from:\${from}, to:\${to}, interval:\${interval}, by:{dt.smartscape.host}
+| filter isNotNull(dt.smartscape.host)
+| filter ${NETWORK_ROW} == \${row}
+| fieldsAdd value=toDouble(value[])
+| fields timeframe, value`,
+    drilldownDimensionQuery: `timeseries value=sum(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{dt.smartscape.host, dt.smartscape.process}
+| filter isNotNull(dt.smartscape.host) and isNotNull(value)
+| filter ${NETWORK_ROW} == \${row}
+| fields country=coalesce(getNodeName(dt.smartscape.process), toString(dt.smartscape.process), "Unknown process"), os=coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), value`,
+    drilldownDimensionFirstLabel: "Process",
+    drilldownDimensionSecondLabel: "Host",
+  };
+}
 
 function mobileHeatMetric(label: string, seriesAggregation: string, summaryAggregation: string, ratePredicate?: string): HeatMetricConfig {
   const exploreAppPath = "my.mobile.navigation.app";
@@ -255,23 +399,58 @@ ${dimensions}`,
   };
 }
 
+function mobileEventRateMetric(label: string): HeatMetricConfig {
+  const exploreAppPath = "my.mobile.navigation.app";
+  const base = `fetch user.events, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"`;
+  const row = `${base}
+| filter frontend.name == \${row}`;
+  const series = `| makeTimeseries errors=countIf(characteristics.has_error == true, default:0), events=count(default:0), interval:\${interval}, nonempty:true
+| fieldsAdd value=iCollectArray(if(events[] > 0, toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))`;
+  const dimensions = `| summarize numerator=countIf(characteristics.has_error == true), denominator=count(),
+    by:{country=geo.country.name, os=os.name}
+| fieldsAdd numerator=toDouble(numerator), denominator=toDouble(denominator)`;
+  return {
+    label, metricKey: "", aggregation: "avg", type: "dql",
+    isTraffic: false, displayUnit: "pct", displaySuffix: "%",
+    dimensionConfig: { dimensions: "frontend.name", label: "by App" },
+    dqlQuery: `${base}
+${series}`,
+    drilldownQuery: `${base}
+| filter isNotNull(frontend.name)
+| summarize numerator=countIf(characteristics.has_error == true), denominator=count(), by:{displayName=frontend.name}
+| fieldsAdd value=if(denominator > 0, toDouble(numerator) * 100.0 / toDouble(denominator), else:0.0)
+| fields displayName, value, numerator, denominator
+| sort value desc
+| limit 50`,
+    drilldownHistoryQuery: `${row}
+${series}`,
+    drilldownDimensionQuery: `${row}
+${dimensions}`,
+    drilldownDimensionFirstLabel: "Country",
+    drilldownDimensionSecondLabel: "Operating system",
+    exploreAppPath,
+    drilldownLinkTemplate: `${exploreAppPath}/?app=\${row}`,
+  };
+}
+
 export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
   developer: [
-    { label: "Error Count", metricKey: "dt.service.request.failure_count", aggregation: "sum", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "entityName(dt.entity.service)", label: "by Service" } },
-    { label: "Response Time", metricKey: "dt.service.request.response_time", aggregation: "avg", isTraffic: false, displayUnit: "ns->ms", warningThreshold: 500, criticalThreshold: 2000, exploreAppPath: "dynatrace.distributedtracing", dimensionConfig: { dimensions: "entityName(dt.entity.service)", label: "by Service" } },
+    { label: "Error Count", metricKey: "dt.service.request.failure_count", aggregation: "sum", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
+    { label: "Response Time", metricKey: "dt.service.request.response_time", aggregation: "avg", isTraffic: false, displayUnit: "ns->ms", warningThreshold: 500, criticalThreshold: 2000, exploreAppPath: "dynatrace.distributedtracing", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
     { label: "Request Volume", metricKey: "dt.service.request.count", aggregation: "sum", isTraffic: true, displayUnit: "count" },
-    { label: "Error Rate", metricKey: "dt.service.request.failure_count", denominatorKey: "dt.service.request.count", aggregation: "sum", type: "ratio", isTraffic: false, displayUnit: "pct", warningThreshold: 5, criticalThreshold: 10, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "entityName(dt.entity.service)", label: "by Service" } },
+    { label: "Error Rate", metricKey: "dt.service.request.failure_count", denominatorKey: "dt.service.request.count", aggregation: "sum", type: "ratio", isTraffic: false, displayUnit: "pct", warningThreshold: 5, criticalThreshold: 10, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
     { label: "N+1 Queries", metricKey: "", aggregation: "sum", type: "dql", isTraffic: false, displayUnit: "count", dqlQuery: N1_DQL_QUERY, warningThreshold: 50, criticalThreshold: 100, thresholdBucketHours: 1, exploreAppPath: "my.pattern.problems.app", repoUrl: "https://github.com/TechShady/pattern-problem-app" },
     { label: "Chatty APIs", metricKey: "", aggregation: "sum", type: "dql", isTraffic: false, displayUnit: "count", dqlQuery: CHATTY_DQL_QUERY, warningThreshold: 5, criticalThreshold: 15, thresholdBucketHours: 1, exploreAppPath: "my.pattern.problems.app", repoUrl: "https://github.com/TechShady/pattern-problem-app" },
     { label: "Circular Deps", metricKey: "", aggregation: "sum", type: "dql", isTraffic: false, displayUnit: "count", dqlQuery: CIRCULAR_DQL_QUERY, warningThreshold: 3, criticalThreshold: 10, thresholdBucketHours: 1, exploreAppPath: "my.pattern.problems.app", repoUrl: "https://github.com/TechShady/pattern-problem-app" },
     { label: "Slow Consumers", metricKey: "", aggregation: "sum", type: "dql", isTraffic: false, displayUnit: "count", dqlQuery: SLOW_DQL_QUERY, warningThreshold: 5, criticalThreshold: 15, thresholdBucketHours: 1, exploreAppPath: "my.pattern.problems.app", repoUrl: "https://github.com/TechShady/pattern-problem-app" },
   ],
   sre: [
-    { label: "Errors", metricKey: "dt.service.request.failure_count", aggregation: "sum", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "entityName(dt.entity.service)", label: "by Service" } },
+    { label: "Errors", metricKey: "dt.service.request.failure_count", aggregation: "sum", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
     { label: "Traffic", metricKey: "dt.service.request.count", aggregation: "sum", isTraffic: true, displayUnit: "count" },
-    { label: "Latency", metricKey: "dt.service.request.response_time", aggregation: "avg", isTraffic: false, displayUnit: "ns->ms", warningThreshold: 500, criticalThreshold: 2000, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "entityName(dt.entity.service)", label: "by Service" } },
-    { label: "CPU Saturation", metricKey: "dt.host.cpu.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "entityName(dt.entity.host)", label: "by Host" } },
-    { label: "Memory Saturation", metricKey: "dt.host.memory.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "entityName(dt.entity.host)", label: "by Host" } },
+    { label: "Latency", metricKey: "dt.service.request.response_time", aggregation: "avg", isTraffic: false, displayUnit: "ns->ms", warningThreshold: 500, criticalThreshold: 2000, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
+    { label: "CPU Saturation", metricKey: "dt.host.cpu.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" } },
+    { label: "Memory Saturation", metricKey: "dt.host.memory.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" } },
   ],
   platform: [
     { label: "CPU Usage", metricKey: "dt.host.cpu.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops" },
@@ -285,12 +464,12 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     { label: "Process Memory", metricKey: "dt.process.memory.usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.process.memory.usage), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
   ],
   dba: [
-    { label: "Query Volume", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_QUERY_VOLUME_DQL, isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.database.overview" },
-    { label: "Avg Query Time", metricKey: "", aggregation: "avg", type: "dql", dqlQuery: DB_AVG_TIME_DQL, isTraffic: false, displayUnit: "ms", warningThreshold: 200, criticalThreshold: 1000, exploreAppPath: "dynatrace.distributedtracing" },
-    { label: "P99 Query Time", metricKey: "", aggregation: "avg", type: "dql", dqlQuery: DB_P99_TIME_DQL, isTraffic: false, displayUnit: "ms", warningThreshold: 1000, criticalThreshold: 5000, exploreAppPath: "dynatrace.distributedtracing" },
-    { label: "Slow Queries", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_SLOW_QUERIES_DQL, isTraffic: false, displayUnit: "count", warningThreshold: 10, criticalThreshold: 50, exploreAppPath: "dynatrace.distributedtracing" },
-    { label: "DB Errors", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_ERRORS_DQL, isTraffic: false, displayUnit: "count", warningThreshold: 5, criticalThreshold: 20, exploreAppPath: "dynatrace.distributedtracing" },
-    { label: "N+1 Queries", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: N1_DQL_QUERY, isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 100, thresholdBucketHours: 1, exploreAppPath: "my.pattern.problems.app", repoUrl: "https://github.com/TechShady/pattern-problem-app" },
+    { label: "Query Volume", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_QUERY_VOLUME_DQL, drilldownQuery: databaseDrilldown("count()"), ...databaseDetails("value=count()", "count()"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.database.overview" },
+    { label: "Avg Query Time", metricKey: "", aggregation: "avg", type: "dql", dqlQuery: DB_AVG_TIME_DQL, drilldownQuery: databaseDrilldown("avg(toDouble(duration) / 1000000.0)"), ...databaseDetails("value=avg(toDouble(duration) / 1000000.0)", "count()"), isTraffic: false, displayUnit: "ms", warningThreshold: 200, criticalThreshold: 1000, exploreAppPath: "dynatrace.distributedtracing" },
+    { label: "P99 Query Time", metricKey: "", aggregation: "avg", type: "dql", dqlQuery: DB_P99_TIME_DQL, drilldownQuery: databaseDrilldown("percentile(toDouble(duration) / 1000000.0, 99)"), ...databaseDetails("value=percentile(toDouble(duration) / 1000000.0, 99)", "count()"), isTraffic: false, displayUnit: "ms", warningThreshold: 1000, criticalThreshold: 5000, exploreAppPath: "dynatrace.distributedtracing" },
+    { label: "Slow Queries", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_SLOW_QUERIES_DQL, drilldownQuery: databaseDrilldown("countIf(toDouble(duration) > 500000000)"), ...databaseDetails("value=countIf(toDouble(duration) > 500000000)", "countIf(toDouble(duration) > 500000000)"), isTraffic: false, displayUnit: "count", warningThreshold: 10, criticalThreshold: 50, exploreAppPath: "dynatrace.distributedtracing" },
+    { label: "DB Errors", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_ERRORS_DQL, drilldownQuery: databaseDrilldown('countIf(otel.status_code == "ERROR")'), ...databaseDetails('value=countIf(otel.status_code == "ERROR")', 'countIf(otel.status_code == "ERROR")'), isTraffic: false, displayUnit: "count", warningThreshold: 5, criticalThreshold: 20, exploreAppPath: "dynatrace.distributedtracing" },
+    { label: "N+1 Queries", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: N1_DQL_QUERY, drilldownQuery: DB_N1_DRILLDOWN, ...databaseDetails("repeated=sum(if(aggregation.count > 1, toDouble(aggregation.count), else:0.0)), groups=countIf(aggregation.count > 1)", "", true), isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 100, thresholdBucketHours: 1, exploreAppPath: "my.pattern.problems.app", repoUrl: "https://github.com/TechShady/pattern-problem-app" },
   ],
   digital: [
     { label: "LCP", metricKey: "dt.frontend.web.page.largest_contentful_paint", aggregation: "avg", isTraffic: false, displayUnit: "µs->ms", warningThreshold: 2500, criticalThreshold: 4000, exploreAppPath: "dynatrace.experience.vitals", dimensionConfig: { dimensions: "frontend.name, page.name", label: "by App & Page" } },
@@ -299,21 +478,27 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     { label: "INP", metricKey: "dt.frontend.web.page.interaction_to_next_paint", aggregation: "avg", isTraffic: false, displayUnit: "µs->ms", warningThreshold: 200, criticalThreshold: 500, exploreAppPath: "dynatrace.experience.vitals", dimensionConfig: { dimensions: "frontend.name, page.name", label: "by App & Page" } },
     { label: "CLS", metricKey: "dt.frontend.web.page.cumulative_layout_shift", aggregation: "avg", isTraffic: false, displayUnit: "cls", warningThreshold: 0.1, criticalThreshold: 0.25, exploreAppPath: "dynatrace.experience.vitals", dimensionConfig: { dimensions: "frontend.name, page.name", label: "by App & Page" } },
     { label: "Errors", metricKey: "dt.frontend.error.count", aggregation: "sum", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.error.inspector", dimensionConfig: { dimensions: "frontend.name", label: "by App" } },
+    { label: "Error Rate", metricKey: "dt.rum.error.count", aggregation: "avg", type: "dql", isTraffic: false, displayUnit: "pct", exploreAppPath: "dynatrace.experience.vitals", dimensionConfig: { dimensions: "frontend.name", label: "by App" }, dqlQuery: `fetch user.events, from:\${from}, to:\${to}
+| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)
+| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings
+| fieldsAdd __errorCount=coalesce(error.csp_violation_count, 0) + coalesce(error.exception_count, 0) + coalesce(error.http_4xx_count, 0) + coalesce(error.http_5xx_count, 0) + coalesce(error.http_other_count, 0)
+| makeTimeseries errors=countIf(__errorCount > 0, default:0), events=count(default:0), interval:\${interval}
+| fieldsAdd value=iCollectArray(if(events[] > 0, toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))` },
     { label: "Requests", metricKey: "dt.frontend.user_action.count", aggregation: "sum", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.experience.vitals", dimensionConfig: { dimensions: "frontend.name", label: "by App" } },
   ],
   mobile: [
     { ...mobileHeatMetric("Sessions", "count(default:0)", "count()"), isTraffic: true },
     mobileHeatMetric("Errors", "sum(coalesce(error.count, 0), default:0)", "sum(coalesce(error.count, 0))"),
-    mobileHeatMetric("Error Rate", "avg(sessionRate, default:0)", "avg(sessionRate)", "coalesce(error.count, 0) > 0"),
+    mobileEventRateMetric("Error Rate"),
     mobileHeatMetric("Crashes", "countIf(error.has_crash == true, default:0)", "countIf(error.has_crash == true)"),
     mobileHeatMetric("Crash Rate", "avg(sessionRate, default:0)", "avg(sessionRate)", "coalesce(error.has_crash, false)"),
   ],
   network: [
-    { label: "Bytes Sent", metricKey: "dt.process.network.bytes_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.bytes_tx), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
-    { label: "Bytes Received", metricKey: "dt.process.network.bytes_rx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.bytes_rx), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
-    { label: "Packets Sent", metricKey: "dt.process.network.packets.tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.tx), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
-    { label: "Packets Received", metricKey: "dt.process.network.packets.rx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.rx), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
-    { label: "Retransmissions", metricKey: "dt.process.network.packets.re_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.re_tx), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.infraops/explorer/Network" },
+    { label: "Bytes Sent", metricKey: "dt.process.network.bytes_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.bytes_tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.bytes_tx"), ...networkDetails("dt.process.network.bytes_tx"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
+    { label: "Bytes Received", metricKey: "dt.process.network.bytes_rx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.bytes_rx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.bytes_rx"), ...networkDetails("dt.process.network.bytes_rx"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
+    { label: "Packets Sent", metricKey: "dt.process.network.packets.tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.packets.tx"), ...networkDetails("dt.process.network.packets.tx"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
+    { label: "Packets Received", metricKey: "dt.process.network.packets.rx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.rx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.packets.rx"), ...networkDetails("dt.process.network.packets.rx"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
+    { label: "Retransmissions", metricKey: "dt.process.network.packets.re_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.re_tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.packets.re_tx"), ...networkDetails("dt.process.network.packets.re_tx"), isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.infraops/explorer/Network" },
   ],
   k8s: [
     { label: "Container CPU Usage", metricKey: "dt.kubernetes.container.cpu_usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.cpu_usage), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 95, exploreAppPath: "dynatrace.kubernetes" },
@@ -338,6 +523,11 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     { label: "Log Errors", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: "fetch logs, from:${from}, to:${to}\n| filter status == \"ERROR\" or status == \"FATAL\"\n| makeTimeseries value=count(), interval:${interval}", isTraffic: false, displayUnit: "count", warningThreshold: 20, criticalThreshold: 100, exploreAppPath: "dynatrace.logs" },
   ],
 };
+
+export function isBuiltInRowQuery(metric: HeatMetricConfig, persona: "dba" | "network"): boolean {
+  return DEFAULT_HEAT_METRICS[persona].some(item => item.label === metric.label
+    && item.metricKey === metric.metricKey && item.drilldownQuery === metric.drilldownQuery);
+}
 
 export const FRONTEND_CHART_DIMENSIONS = { firstField: "geo.country.iso_code", secondField: "browser.name" } as const;
 
@@ -370,6 +560,12 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
   const builtIn = defaults.map(def => {
     const metric = savedByLabel.get(def.label);
     if (!metric) return def;
+    const personaRowDefaults = persona === "dba" || persona === "network";
+    const legacyNetworkQuery = persona === "network" && def.drilldownQuery
+      ? def.drilldownQuery.replace(", entityId=toString(dt.smartscape.host), value", ", value")
+      : undefined;
+    const defaultRows = personaRowDefaults && (metric.drilldownQuery === undefined || metric.drilldownQuery === def.drilldownQuery || (legacyNetworkQuery !== undefined && metric.drilldownQuery === legacyNetworkQuery));
+    const defaultDimensions = defaultRows && (metric.drilldownDimensionQuery === undefined || metric.drilldownDimensionQuery === def.drilldownDimensionQuery);
     return {
       ...metric,
       metricKey: def.metricKey,
@@ -379,13 +575,21 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
       aggregation: def.aggregation,
       isTraffic: def.isTraffic,
       displayUnit: def.displayUnit,
+      ...(personaRowDefaults ? {
+        drilldownQuery: defaultRows ? def.drilldownQuery : metric.drilldownQuery,
+        drilldownHistoryQuery: metric.drilldownHistoryQuery ?? (defaultRows ? def.drilldownHistoryQuery : undefined),
+        drilldownDimensionQuery: metric.drilldownDimensionQuery ?? (defaultRows ? def.drilldownDimensionQuery : undefined),
+        drilldownDimensionFirstLabel: metric.drilldownDimensionFirstLabel ?? (defaultDimensions ? def.drilldownDimensionFirstLabel : undefined),
+        drilldownDimensionSecondLabel: metric.drilldownDimensionSecondLabel ?? (defaultDimensions ? def.drilldownDimensionSecondLabel : undefined),
+        drilldownDimensionDisplayUnit: metric.drilldownDimensionDisplayUnit ?? (defaultDimensions ? def.drilldownDimensionDisplayUnit : undefined),
+      } : {}),
       displaySuffix: metric.displaySuffix ?? def.displaySuffix,
       warningThreshold: metric.warningThreshold ?? def.warningThreshold,
       criticalThreshold: metric.criticalThreshold ?? def.criticalThreshold,
       exploreAppPath: metric.exploreAppPath ?? def.exploreAppPath,
       drilldownLinkTemplate: metric.drilldownLinkTemplate ?? def.drilldownLinkTemplate,
       repoUrl: metric.repoUrl ?? def.repoUrl,
-      dimensionConfig: metric.dimensionConfig ?? def.dimensionConfig,
+      dimensionConfig: metric.dimensionConfig ?? (personaRowDefaults && !defaultRows ? undefined : def.dimensionConfig),
     };
   });
   return [...builtIn, ...saved.filter(metric => !defaultLabels.has(metric.label))].map(withChartDefaults);
@@ -395,13 +599,13 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
 export const DIMENSION_PRESETS: Record<string, DimensionConfig[]> = {
   // Service metrics
   "dt.service.request.failure_count": [
-    { dimensions: "entityName(dt.entity.service)", label: "by Service" },
+    { dimensions: "dt.smartscape.service", label: "by Service" },
   ],
   "dt.service.request.response_time": [
-    { dimensions: "entityName(dt.entity.service)", label: "by Service" },
+    { dimensions: "dt.smartscape.service", label: "by Service" },
   ],
   "dt.service.request.count": [
-    { dimensions: "entityName(dt.entity.service)", label: "by Service" },
+    { dimensions: "dt.smartscape.service", label: "by Service" },
   ],
   
   // Frontend/RUM metrics
@@ -440,22 +644,22 @@ export const DIMENSION_PRESETS: Record<string, DimensionConfig[]> = {
   
   // Host metrics
   "dt.host.cpu.usage": [
-    { dimensions: "entityName(dt.entity.host)", label: "by Host" },
-    { dimensions: "entityName(dt.entity.host), host.os", label: "by Host & OS" },
+    { dimensions: "dt.smartscape.host", label: "by Host" },
+    { dimensions: "dt.smartscape.host, host.os", label: "by Host & OS" },
   ],
   "dt.host.memory.usage": [
-    { dimensions: "entityName(dt.entity.host)", label: "by Host" },
-    { dimensions: "entityName(dt.entity.host), host.os", label: "by Host & OS" },
+    { dimensions: "dt.smartscape.host", label: "by Host" },
+    { dimensions: "dt.smartscape.host, host.os", label: "by Host & OS" },
   ],
   
   // Network metrics
   "dt.process.network.bytes_tx": [
-    { dimensions: "entityName(dt.entity.host)", label: "by Host" },
-    { dimensions: "process.name, entityName(dt.entity.host)", label: "by Process & Host" },
+    { dimensions: "dt.smartscape.host", label: "by Host" },
+    { dimensions: "process.name, dt.smartscape.host", label: "by Process & Host" },
   ],
   "dt.process.network.bytes_rx": [
-    { dimensions: "entityName(dt.entity.host)", label: "by Host" },
-    { dimensions: "process.name, entityName(dt.entity.host)", label: "by Process & Host" },
+    { dimensions: "dt.smartscape.host", label: "by Host" },
+    { dimensions: "process.name, dt.smartscape.host", label: "by Process & Host" },
   ],
   
   // Kubernetes metrics
@@ -502,23 +706,6 @@ export const DEFAULT_THRESHOLDS: ThresholdConfig = {
   deploymentFailuresRed: 2,
   deploymentFailuresYellow: 1,
 };
-
-export const TIMEFRAME_TABS: TimeframeTab[] = ["2h", "today", "yesterday", "7d"];
-
-export function getTimeframeInfo(tab: TimeframeTab): TimeframeInfo {
-  switch (tab) {
-    case "2h":
-      return { tab, label: "Last 2 Hours", from: "now()-2h", to: "now()", prevFrom: "now()-4h", prevTo: "now()-2h", prevLabel: "prior 2 hours", interval: "5m", bucketLabel: "5-min" };
-    case "today":
-      // "last 24h" instead of "since UTC midnight" — avoids now()/d which is unsupported
-      // by the DQL timeseries metric command (works only with fetch, not timeseries)
-      return { tab, label: "Today", from: "now()-24h", to: "now()", prevFrom: "now()-48h", prevTo: "now()-24h", prevLabel: "yesterday", interval: "10m", bucketLabel: "10-min" };
-    case "yesterday":
-      return { tab, label: "Yesterday", from: "now()-48h", to: "now()-24h", prevFrom: "now()-72h", prevTo: "now()-48h", prevLabel: "day before", interval: "10m", bucketLabel: "10-min" };
-    case "7d":
-      return { tab, label: "Last 7 Days", from: "now()-7d", to: "now()", prevFrom: "now()-14d", prevTo: "now()-7d", prevLabel: "prior 7 days", interval: "1h", bucketLabel: "1-hour" };
-  }
-}
 
 export const REFRESH_OPTIONS = [
   { label: "Off", value: 0 },

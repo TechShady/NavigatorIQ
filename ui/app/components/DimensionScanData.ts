@@ -4,6 +4,7 @@ import type { DeepDiveAnalysis, DeepDiveSeries } from "../deepDiveAnalysis";
 import { validateWatchpoint } from "../deepDiveEvidence";
 import { buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildFrontendAffectedHistoryQuery, buildFrontendBreakdownQuery, buildFrontendGroupedHistoryQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, parseDqlDrilldownRecords, parseMetricTimeline } from "../queries";
 import { executeDetailQuery } from "./DqlDrillData";
+import type { DetailQuery } from "./DqlDrillData";
 import { fetchDeepDiveSeries, metricEntityField } from "./DeepDiveData";
 import type { DeepDiveTarget } from "./DeepDiveData";
 
@@ -126,7 +127,7 @@ function discoveryQuery(metric: HeatMetricConfig, field: string, source: string 
     return `${query}\n| sort value ${inverted ? "asc" : "desc"}, displayName asc\n| limit ${LIMIT + 1}`;
   }
   const query = source === "dt.smartscape.frontend"
-    ? buildFrontendBreakdownQuery(metric.metricKey, metric.label, field, from, to)
+    ? buildFrontendBreakdownQuery(metric.metricKey, metric.label, field, from, to, metric.appScope)
     : buildEntityBreakdownQuery(metric.metricKey, source ?? field, from, to, 1, field, metric);
   const tie = source === "dt.smartscape.frontend" ? "displayName" : "__candidate";
   const sort = `${source === "dt.smartscape.frontend" ? "" : `| fieldsAdd __candidate=toString(${field})\n`}| sort avg ${inverted ? "asc" : "desc"}, ${tie} asc`;
@@ -145,7 +146,7 @@ function countArray(record: Record<string, unknown>, key: string, startMs: numbe
   return values;
 }
 
-export async function fetchGroupedDimensionHistory(group: DimensionGroup, startMs: number, endMs: number, bucketMs: number, active: () => boolean): Promise<DeepDiveSeries[]> {
+export async function fetchGroupedDimensionHistory(group: DimensionGroup, startMs: number, endMs: number, bucketMs: number, active: () => boolean, execute: DetailQuery = executeDetailQuery): Promise<DeepDiveSeries[]> {
   const { metric, field, source, candidates } = group;
   const values = candidates.map(candidate => candidate.target.dimensionValue!);
   const histories = values.map((): (number | null)[] => []);
@@ -161,14 +162,14 @@ export async function fetchGroupedDimensionHistory(group: DimensionGroup, startM
       ? `numerator=${metric.aggregation}(${dimensionMetricKey(metric.metricKey)}), denominator=${metric.aggregation}(${dimensionMetricKey(metric.denominatorKey!)})`
       : `value=${metric.aggregation}(${dimensionMetricKey(metric.metricKey)})`;
     const query = source === "dt.smartscape.frontend"
-      ? buildFrontendGroupedHistoryQuery(metric.metricKey, metric.label, field, values, from, to, interval)
+      ? buildFrontendGroupedHistoryQuery(metric.metricKey, metric.label, field, values, from, to, interval, metric.appScope)
       : [
         `timeseries ${aggregation}, from:${from}, to:${to}, interval:${interval}, by:{${field}}`,
         `| filter in(toString(${field}), array(${values.map(value => JSON.stringify(value)).join(", ")}))`,
         ...(ratio ? ["| fieldsAdd value=if(denominator[] > 0, numerator[] * 100.0 / denominator[])"] : []),
         `| fields dimensionValue=toString(${field}), timeframe, value`,
       ].join("\n");
-    const records = await executeDetailQuery(query, true);
+    const records = await execute(query, true);
     const rows = new Map<string, Record<string, unknown>>();
     for (const record of records) {
       if (typeof record.dimensionValue !== "string" || !values.includes(record.dimensionValue) || rows.has(record.dimensionValue))
@@ -192,7 +193,7 @@ export async function fetchGroupedDimensionHistory(group: DimensionGroup, startM
   }));
 }
 
-export async function fetchAffectedBreakdown(metric: HeatMetricConfig, target: DeepDiveTarget, field: string, label: string, timeline: (boolean | null)[], startMs: number, endMs: number, bucketMs: number): Promise<AffectedBreakdown> {
+export async function fetchAffectedBreakdown(metric: HeatMetricConfig, target: DeepDiveTarget, field: string, label: string, timeline: (boolean | null)[], startMs: number, endMs: number, bucketMs: number, execute: DetailQuery = executeDetailQuery): Promise<AffectedBreakdown> {
   try {
     if (!target.dimensionField || target.dimensionValue === undefined) throw new Error("A verified dimension row is required.");
     const slices = new Map<string, AffectedSlice>();
@@ -201,7 +202,7 @@ export async function fetchAffectedBreakdown(metric: HeatMetricConfig, target: D
       const from = JSON.stringify(new Date(chunk.startMs).toISOString());
       const to = JSON.stringify(new Date(chunk.endMs).toISOString());
       const query = buildFrontendAffectedHistoryQuery(metric, target.dimensionField, target.dimensionValue, field, from, to, `${bucketMs / 60000}m`);
-      const records = await executeDetailQuery(query, true);
+      const records = await execute(query, true);
       if (records.length > 500) throw new Error("More than 500 dimension values; a complete affected-event breakdown is unavailable.");
       const seen = new Set<string>();
       for (const record of records) {
@@ -232,7 +233,7 @@ export async function fetchAffectedBreakdown(metric: HeatMetricConfig, target: D
 
 export async function scanDimensions(
   metrics: HeatMetricConfig[], endMs: number, bucketMs: number, analysisDays: number, riskZ: number, lookback: number,
-  active: () => boolean, progress: (text: string) => void,
+  active: () => boolean, progress: (text: string) => void, execute: DetailQuery = executeDetailQuery,
 ): Promise<DimensionScanResult> {
   const startMs = endMs - analysisDays * 86400000;
   const groups: DimensionGroup[] = [];
@@ -258,7 +259,7 @@ export async function scanDimensions(
         groups.push(group);
         try {
           progress(`Discovering ${metric.label} · ${field}`);
-          const records = await executeDetailQuery(discoveryQuery(metric, field, source, custom, startMs, endMs, bucketMs), true);
+          const records = await execute(discoveryQuery(metric, field, source, custom, startMs, endMs, bucketMs), true);
           const rows = selectDimensionCandidates(records, custom);
           group.truncated = rows.length > LIMIT;
           group.candidates = rows.slice(0, LIMIT).map(row => ({
@@ -271,7 +272,7 @@ export async function scanDimensions(
             for (const candidate of group.candidates) {
               if (!active()) throw new Error("Dimension scan cancelled.");
               progress(`Analyzing ${metric.label} · ${field} · ${candidate.name}`);
-              const history = await fetchDeepDiveSeries([metric], candidate.target, endMs, bucketMs, analysisDays);
+              const history = await fetchDeepDiveSeries([metric], candidate.target, endMs, bucketMs, analysisDays, execute);
               const series = history.series[0];
               if (!series || !series.scope.startsWith("Configured row:")) {
                 candidate.error = history.errors.join("; ") || "Scoped history is unavailable; persona-wide history was excluded.";
@@ -283,7 +284,7 @@ export async function scanDimensions(
             }
           } else {
             progress(`Analyzing grouped history · ${metric.label} · ${field}`);
-            const histories = await fetchGroupedDimensionHistory(group, startMs, endMs, bucketMs, active);
+            const histories = await fetchGroupedDimensionHistory(group, startMs, endMs, bucketMs, active, execute);
             histories.forEach((series, index) => {
               group.candidates[index].series = series;
               group.candidates[index].analysis = analyzeDeepDive([series], 0, -1, riskZ, lookback);
@@ -302,7 +303,7 @@ export async function scanDimensions(
             if (!active()) throw new Error("Dimension scan cancelled.");
             const related = custom || !source ? [] : metrics.filter(other => other !== metric && isSimpleMetric(other) && metricEntityField(other.metricKey) === source
               && metrics.filter(item => item.label === other.label).length === 1 && other.label !== metric.label);
-            const history = related.length ? await fetchDeepDiveSeries(related, dominant.target, endMs, bucketMs, analysisDays) : { series: [], errors: [] };
+            const history = related.length ? await fetchDeepDiveSeries(related, dominant.target, endMs, bucketMs, analysisDays, execute) : { series: [], errors: [] };
             if (!active()) throw new Error("Dimension scan cancelled.");
             const compatible = history.series.filter(series => series.scope === dominant.series!.scope);
             const excludedScopes = history.series.filter(series => series.scope !== dominant.series!.scope).map(series => `${series.label}: incompatible scope excluded.`);
@@ -315,7 +316,7 @@ export async function scanDimensions(
                 if (!active()) throw new Error("Dimension scan cancelled.");
                 if (fieldName) {
                   progress(`Breaking down affected events · ${metric.label} · ${dominant.name} · ${label || fieldName}`);
-                  breakdowns.push(await fetchAffectedBreakdown(metric, dominant.target, fieldName, label || fieldName, basis === "risk" ? dominant.analysis.timeline : dominant.warning!.timeline, startMs, endMs, bucketMs));
+                  breakdowns.push(await fetchAffectedBreakdown(metric, dominant.target, fieldName, label || fieldName, basis === "risk" ? dominant.analysis.timeline : dominant.warning!.timeline, startMs, endMs, bucketMs, execute));
                 }
               }
             }

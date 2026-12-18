@@ -15,6 +15,7 @@ export function SaveWatchpointButton({ metrics, series, primaryIndex, watchpoint
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   if (!context) return null;
+  if (metrics.some(metric => metric.appScope)) return <div style={{ marginTop: 8 }}>Saving application-filtered watchpoints is not supported.</div>;
   const handleSave = async () => {
     setSaving(true);
     setMessage("");

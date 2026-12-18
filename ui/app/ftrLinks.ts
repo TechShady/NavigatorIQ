@@ -1,5 +1,32 @@
 type FtrLinkResult = { url: string } | { error: string };
 
+export function resolveExploreAppLink(path: string | undefined, environmentUrl: string): FtrLinkResult | undefined {
+  const appPath = path?.trim();
+  if (!appPath) return undefined;
+  const appId = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)(?=[/?#]|$)/.exec(appPath)?.[1];
+  const hasControlCharacters = Array.from(appPath).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+  if (!appId || /[\s\\]/.test(appPath) || hasControlCharacters || appPath.includes("${"))
+    return { error: "Use an app-relative Explore App Path without a hostname, leading slash, spaces, backslashes, or placeholders." };
+  if (appPath.split(/[?#]/, 1)[0].split("/").some(segment => /^(?:\.|%2e){1,2}$/i.test(segment)))
+    return { error: "Explore App Path must stay within the target app; dot-segment navigation is not supported." };
+
+  let environment: URL;
+  try {
+    environment = new URL(environmentUrl);
+  } catch (error) {
+    if (error instanceof TypeError) return { error: "The current Dynatrace environment URL is unavailable." };
+    throw error;
+  }
+  if (environment.protocol !== "https:" && environment.protocol !== "http:")
+    return { error: "The current Dynatrace environment URL must use HTTP or HTTPS." };
+
+  const url = new URL(`/ui/apps/${appPath}`, environment.origin);
+  const appRoot = `/ui/apps/${appId}`;
+  if (url.pathname !== appRoot && !url.pathname.startsWith(`${appRoot}/`))
+    return { error: "Explore App Path must stay within its configured app." };
+  return { url: url.href };
+}
+
 export function resolveFtrLink(template: string | undefined, row: string, environmentUrl: string): FtrLinkResult | undefined {
   const path = template?.trim();
   if (!path) return undefined;

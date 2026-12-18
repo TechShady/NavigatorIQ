@@ -326,10 +326,17 @@ export function confidenceBand(data: number[], forecast: number[]): { upper: num
   };
 }
 
+export function capForecast(values: number[], maxValue?: number): number[] {
+  if (maxValue === undefined) return values;
+  return values.map(value => Math.max(0, Math.min(maxValue, value)));
+}
+
 export interface ForecastModalProps {
   label: string;
   sparkline: number[];
   color?: string;
+  maxValue?: number;
+  valueSuffix?: string;
   fromMs: number;
   toMs: number;
   onClose: () => void;
@@ -352,12 +359,14 @@ function datapointLabel(minutes: number): string {
   return `${minutes} min`;
 }
 
-function formatAxisValue(v: number): string {
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
-  if (v >= 10) return v.toFixed(0);
-  if (v >= 1) return v.toFixed(1);
-  return v.toFixed(2);
+function formatAxisValue(v: number, suffix = ""): string {
+  let formatted: string;
+  if (v >= 1_000_000) formatted = `${(v / 1_000_000).toFixed(1)}M`;
+  else if (v >= 1_000) formatted = `${(v / 1_000).toFixed(1)}k`;
+  else if (v >= 10) formatted = v.toFixed(0);
+  else if (v >= 1) formatted = v.toFixed(1);
+  else formatted = v.toFixed(2);
+  return `${formatted}${suffix}`;
 }
 
 function formatDate(ts: number, short = false): string {
@@ -409,7 +418,7 @@ function FmSelect<T extends string | number>({ value, onChange, options }: {
   );
 }
 
-export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, getRequeryData }: ForecastModalProps) {
+export function ForecastModal({ label, sparkline, color = "#4589FF", maxValue, valueSuffix, onClose, getRequeryData }: ForecastModalProps) {
   const [fmPos, setFmPos] = useState(() => ({ x: Math.max(20, window.innerWidth / 2 - 500), y: Math.max(20, window.innerHeight / 2 - 280) }));
   const [fmSizeW, setFmSizeW] = useState(0);
   const [fmSizeH, setFmSizeH] = useState(0);
@@ -493,25 +502,35 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
   const activeToMs = historyWindow?.endMs ?? Date.now();
   const activeFromMs = historyWindow?.startMs ?? activeToMs - appliedAnalyzeDays * 24 * 3600 * 1000;
   const duration = activeToMs - activeFromMs;
-  const { history: historicalData, bucketMs, excludedPoints, forecastBuckets } = useMemo(
+  const { history: historicalData, bucketMs, excludedLeadingPoints, excludedPoints, interpolatedPoints, forecastBuckets } = useMemo(
     () => prepareForecastHistory(activeSparkline, appliedBucketOffset, duration, appliedForecastDays * 24 * 3600 * 1000, appliedDatapoints * 60000),
     [activeSparkline, appliedBucketOffset, duration, appliedForecastDays, appliedDatapoints],
   );
+  const chartStartMs = activeFromMs + excludedLeadingPoints * bucketMs;
 
   const forecastData = useMemo(() => {
     if (historicalData.length < 2) return [];
+    let forecast: number[];
     switch (method) {
-      case "linear": return linearForecast(historicalData, forecastBuckets);
-      case "holt-winters": return holtWintersForecast(historicalData, forecastBuckets);
-      case "triple-exp": return tripleExpSmoothingForecast(historicalData, forecastBuckets);
-      case "prophet": return prophetForecast(historicalData, forecastBuckets);
-      case "arima": return arimaForecast(historicalData, forecastBuckets);
-      case "sarima": return sarimaForecast(historicalData, forecastBuckets);
-      default: return holtWintersForecast(historicalData, forecastBuckets);
+      case "linear": forecast = linearForecast(historicalData, forecastBuckets); break;
+      case "holt-winters": forecast = holtWintersForecast(historicalData, forecastBuckets); break;
+      case "triple-exp": forecast = tripleExpSmoothingForecast(historicalData, forecastBuckets); break;
+      case "prophet": forecast = prophetForecast(historicalData, forecastBuckets); break;
+      case "arima": forecast = arimaForecast(historicalData, forecastBuckets); break;
+      case "sarima": forecast = sarimaForecast(historicalData, forecastBuckets); break;
+      default: forecast = holtWintersForecast(historicalData, forecastBuckets); break;
     }
-  }, [historicalData, method, forecastBuckets]);
+    return capForecast(forecast, maxValue);
+  }, [historicalData, method, forecastBuckets, maxValue]);
 
-  const confidence = useMemo(() => confidenceBand(historicalData, forecastData), [historicalData, forecastData]);
+  const confidence = useMemo(() => {
+    const band = confidenceBand(historicalData, forecastData);
+    if (maxValue === undefined) return band;
+    return {
+      upper: band.upper.map(value => Math.max(0, Math.min(maxValue, value))),
+      lower: band.lower.map(value => Math.max(0, Math.min(maxValue, value))),
+    };
+  }, [historicalData, forecastData, maxValue]);
 
   const confidenceScore = useMemo(() => {
     const n = historicalData.length;
@@ -533,7 +552,8 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
     if (!vals.length) return 1;
     const p95 = vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.95))];
     // Cap at p95*2.5 so a runaway forecast spike doesn't crush historical data at the bottom
-    return Math.max(Math.min(vals[vals.length - 1], Math.max(p95 * 2.5, 0.001)) * 1.15, 0.001);
+    const dynamicMax = Math.max(Math.min(vals[vals.length - 1], Math.max(p95 * 2.5, 0.001)) * 1.15, 0.001);
+    return maxValue === undefined ? dynamicMax : Math.min(maxValue, dynamicMax);
   })();
   const yRange = yMax - yMin || 1;
   const xScale = (i: number) => MARGIN.left + (totalPoints > 1 ? (i / (totalPoints - 1)) * plotW : 0);
@@ -545,9 +565,9 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
     const labelCount = Math.min(12, totalPoints, Math.max(2, Math.floor(plotW / 70)));
     const step = Math.max(1, Math.ceil(totalPoints / labelCount));
     const totalDuration = duration + appliedForecastDays * 24 * 3600 * 1000;
-    for (let i = 0; i < totalPoints; i += step) labels.push({ x: xScale(i), text: formatDate(activeFromMs + i * bucketMs, totalDuration > 5 * 24 * 3600 * 1000) });
+    for (let i = 0; i < totalPoints; i += step) labels.push({ x: xScale(i), text: formatDate(chartStartMs + i * bucketMs, totalDuration > 5 * 24 * 3600 * 1000) });
     return labels;
-  }, [totalPoints, activeFromMs, bucketMs, duration, appliedForecastDays, chartWidth]);
+  }, [totalPoints, chartStartMs, bucketMs, duration, appliedForecastDays, chartWidth]);
 
   const yTicks = useMemo(() => {
     const ticks: { y: number; value: number }[] = [];
@@ -572,19 +592,21 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
     setHoverIdx(Math.max(0, Math.min(totalPoints - 1, idx)));
   };
   const hoverValue = hoverIdx !== null ? (hoverIdx < historicalData.length ? historicalData[hoverIdx] : forecastData[hoverIdx - historicalData.length]) : null;
-  const hoverTs = hoverIdx !== null ? activeFromMs + hoverIdx * bucketMs : null;
+  const hoverTs = hoverIdx !== null ? chartStartMs + hoverIdx * bucketMs : null;
   const isForecastPoint = hoverIdx !== null && hoverIdx >= historicalData.length;
   const nowX = historicalData.length > 0 && forecastData.length > 0 ? xScale(historicalData.length + excludedPoints) : historicalData.length > 0 ? xScale(historicalData.length - 1) : null;
 
   const exportForecastPdf = () => {
     const w = window.open("", "_blank");
     if (!w) return;
-    const fmtV = (v: number) => v >= 1000000 ? `${(v / 1000000).toFixed(1)}M` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v >= 10 ? v.toFixed(0) : v.toFixed(2);
+    const fmtV = (v: number) => escapeHtml(formatAxisValue(v, valueSuffix));
     const currentVal = historicalData.length > 0 ? historicalData[historicalData.length - 1] : null;
     const projectedVal = forecastData.length > 0 ? forecastData[forecastData.length - 1] : null;
     const rows = [
       { lbl: "Historical data points", val: String(historicalData.length) },
-      { lbl: appliedBucketOffset ? "Last included value" : "Current value", val: currentVal != null ? fmtV(currentVal) : "N/A" },
+      { lbl: excludedPoints > 0 ? "Last included value" : "Current value", val: currentVal != null ? fmtV(currentVal) : "N/A" },
+      { lbl: "Boundary buckets excluded", val: `first ${excludedLeadingPoints}, trailing ${excludedPoints}` },
+      ...(interpolatedPoints > 0 ? [{ lbl: "Interior missing buckets interpolated", val: String(interpolatedPoints) }] : []),
       { lbl: `${appliedForecastDays}-day projection`, val: projectedVal != null ? fmtV(projectedVal) : "N/A" },
       { lbl: "Forecast confidence", val: confidenceScore != null ? `${confidenceScore}%` : "N/A" },
       { lbl: "Forecast method", val: method },
@@ -605,7 +627,7 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
       <div onMouseDown={(e) => { if ((e.target as HTMLElement).closest("button") || (e.target as HTMLElement).closest("select")) return; fmDragRef.current = { startX: e.clientX, startY: e.clientY, startL: fmPos.x, startT: fmPos.y }; }} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, cursor: "move" }}>
         <div>
           <h2 style={{ margin: 0, color: "#fff", fontSize: 18, fontWeight: 700 }}>{label} — {appliedForecastDays}-Day Forecast</h2>
-          <span style={{ fontSize: 12, color: "rgba(255,255,255,0.5)" }}>{formatDate(activeFromMs)} → {formatDate(activeToMs + appliedForecastDays * 24 * 3600 * 1000)}</span>
+          <span style={{ fontSize: 12, color: "rgba(255,255,255,0.5)" }}>{formatDate(chartStartMs)} → {formatDate(activeToMs + appliedForecastDays * 24 * 3600 * 1000)}</span>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <FmSelect<ForecastMethod>
@@ -660,12 +682,16 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
           {isDirty && <button onClick={handleApply} disabled={isRequerying} style={{ marginLeft: 4, background: isRequerying ? "rgba(69,137,255,0.3)" : "rgba(69,137,255,0.85)", color: "#fff", border: "1px solid rgba(69,137,255,0.6)", borderRadius: 6, padding: "5px 16px", fontSize: 12, cursor: isRequerying ? "not-allowed" : "pointer", fontWeight: 600 }}>{isRequerying ? "Loading…" : "Apply"}</button>}
           {requeryError && <span style={{ fontSize: 11, color: "#FF9040", marginLeft: 4 }}>{requeryError}</span>}
         </div>
-        {appliedBucketOffset > 0 && <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", marginBottom: 6 }}>The last {appliedBucketOffset} {appliedBucketOffset === 1 ? "bucket is" : "buckets are"} excluded from the forecast; the projection begins at the last included bucket.</div>}
+        {(excludedLeadingPoints > 0 || excludedPoints > 0 || interpolatedPoints > 0) && <div role="note" style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", marginBottom: 6 }}>
+          Forecast fitting excludes {excludedLeadingPoints} leading bucket{excludedLeadingPoints === 1 ? "" : "s"} and {excludedPoints} trailing bucket{excludedPoints === 1 ? "" : "s"} to reduce partial-period effects.
+          {appliedBucketOffset > 0 && ` Bucket offset adds ${appliedBucketOffset} further trailing bucket${appliedBucketOffset === 1 ? "" : "s"}.`}
+          {interpolatedPoints > 0 && ` ${interpolatedPoints} missing interior bucket${interpolatedPoints === 1 ? " was" : "s were"} linearly interpolated to preserve time spacing.`}
+        </div>}
         {!isRequerying && historicalData.length < 2 && <div role="alert" style={{ fontSize: 12, color: "#FF9040", marginBottom: 6 }}>Not enough historical data to forecast. Reduce the bucket offset or choose a longer analysis period.</div>}
         <div style={{ position: "relative" }}>
           {isRequerying && <div style={{ position: "absolute", inset: 0, background: "rgba(20,24,46,0.7)", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, zIndex: 2 }}><span style={{ fontSize: 13, color: "rgba(255,255,255,0.7)" }}>Loading data…</span></div>}
           <svg width={W} height={H} style={{ display: "block", cursor: "crosshair" }} onMouseMove={handleMouseMove} onMouseLeave={() => setHoverIdx(null)}>
-            {yTicks.map((t, i) => (<g key={i}><line x1={MARGIN.left} y1={t.y} x2={W - MARGIN.right} y2={t.y} stroke="rgba(128,128,128,0.15)" strokeWidth={1} /><text x={MARGIN.left - 8} y={t.y + 4} textAnchor="end" fill="rgba(255,255,255,0.6)" fontSize={11}>{formatAxisValue(t.value)}</text></g>))}
+            {yTicks.map((t, i) => (<g key={i}><line x1={MARGIN.left} y1={t.y} x2={W - MARGIN.right} y2={t.y} stroke="rgba(128,128,128,0.15)" strokeWidth={1} /><text x={MARGIN.left - 8} y={t.y + 4} textAnchor="end" fill="rgba(255,255,255,0.6)" fontSize={11}>{formatAxisValue(t.value, valueSuffix)}</text></g>))}
             {timeLabels.map((l, i) => (<text key={i} x={l.x} y={H - MARGIN.bottom + 20} textAnchor="middle" fill="rgba(255,255,255,0.6)" fontSize={10}>{l.text}</text>))}
             {nowX !== null && (<><line x1={nowX} y1={MARGIN.top} x2={nowX} y2={H - MARGIN.bottom} stroke="rgba(255,255,255,0.2)" strokeDasharray="4,4" strokeWidth={1} /><text x={nowX} y={MARGIN.top - 8} textAnchor="middle" fill="rgba(255,255,255,0.4)" fontSize={10}>{historyWindow ? "History end" : "Now"}</text></>)}
             {confidencePoly && <polygon points={confidencePoly} fill={color} fillOpacity={0.08} />}
@@ -680,8 +706,8 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", onClose, ge
         {hoverIdx !== null && hoverValue !== null && hoverTs !== null && (
           <div style={{ marginTop: 8, display: "flex", justifyContent: "center", gap: 16, fontSize: 12, color: "rgba(255,255,255,0.8)" }}>
             <span>{formatDate(hoverTs)}</span>
-            <span style={{ color, fontWeight: 700 }}>{isForecastPoint ? "Forecast: " : "Actual: "}{formatAxisValue(hoverValue)}</span>
-            {isForecastPoint && confidence.upper[hoverIdx - historicalData.length] != null && <span style={{ opacity: 0.5 }}>(±{formatAxisValue(confidence.upper[hoverIdx - historicalData.length] - hoverValue)})</span>}
+            <span style={{ color, fontWeight: 700 }}>{isForecastPoint ? "Forecast: " : "Actual: "}{formatAxisValue(hoverValue, valueSuffix)}</span>
+            {isForecastPoint && confidence.upper[hoverIdx - historicalData.length] != null && <span style={{ opacity: 0.5 }}>(±{formatAxisValue(confidence.upper[hoverIdx - historicalData.length] - hoverValue, valueSuffix)})</span>}
           </div>
         )}
         {confidenceScore !== null && (

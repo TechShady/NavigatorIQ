@@ -23,6 +23,45 @@ export interface RelatedEntity {
   relationship: string;
   neighbor: string;
   name: string;
+  sourceType?: string;
+  targetType?: string;
+}
+
+const IMPACT_NODE_TYPES = [
+  "FRONTEND", "SERVICE", "DATABASE", "DATABASE_SERVICE", "QUEUE", "MESSAGE_BROKER",
+  "PROCESS", "PROCESS_GROUP", "PROCESS_GROUP_INSTANCE", "HOST", "CONTAINER", "K8S_CLUSTER",
+  "K8S_NODE", "K8S_POD", "K8S_NAMESPACE", "K8S_DEPLOYMENT", "K8S_SERVICE",
+];
+const IMPACT_RELATIONSHIPS = ["calls", "runs_on", "contains", "belongs_to", "is_part_of"] as const;
+type ImpactRelationship = typeof IMPACT_RELATIONSHIPS[number];
+const IMPACT_RUNTIME_SOURCE_TYPES = ["SERVICE", "PROCESS", "PROCESS_GROUP", "PROCESS_GROUP_INSTANCE", "CONTAINER", "K8S_POD"];
+const IMPACT_RUNTIME_TARGET_TYPES = ["PROCESS", "PROCESS_GROUP", "PROCESS_GROUP_INSTANCE", "HOST", "K8S_NODE", "K8S_POD"];
+const CLASSIC_ENTITY_ID = /^[A-Z0-9_]+-[0-9A-Fa-f]{16}$/;
+export const MAX_TOPOLOGY_NEIGHBORHOOD_BATCH_SIZE = 10;
+
+function inTypes(field: string, types: string[]): string {
+  return `in(${field}, array(${types.map(type => JSON.stringify(type)).join(", ")}))`;
+}
+
+function impactTopologyRelationshipFilter(relationship: ImpactRelationship): string {
+  if (relationship === "calls") return "true";
+  if (relationship === "runs_on")
+    return `${inTypes("source_type", IMPACT_RUNTIME_SOURCE_TYPES)} and ${inTypes("target_type", IMPACT_RUNTIME_TARGET_TYPES)}`;
+  return `${inTypes("source_type", IMPACT_NODE_TYPES)} and ${inTypes("target_type", IMPACT_NODE_TYPES)}`;
+}
+
+function entityType(id: string): string {
+  return id.split("-", 1)[0] ?? "";
+}
+
+export function isImpactTopologyRelationship(edge: RelatedEntity): boolean {
+  const sourceType = edge.sourceType ?? entityType(edge.source);
+  const targetType = edge.targetType ?? entityType(edge.target);
+  if (edge.relationship === "calls") return true;
+  if (edge.relationship === "runs_on")
+    return IMPACT_RUNTIME_SOURCE_TYPES.includes(sourceType) && IMPACT_RUNTIME_TARGET_TYPES.includes(targetType);
+  return ["contains", "belongs_to", "is_part_of"].includes(edge.relationship)
+    && IMPACT_NODE_TYPES.includes(sourceType) && IMPACT_NODE_TYPES.includes(targetType);
 }
 
 export interface RetainedProblem {
@@ -42,34 +81,60 @@ export interface CountExposure {
 }
 
 export function topologyQuery(entityId: string, startMs: number, endMs: number): string {
-  const id = `toSmartscapeId(${JSON.stringify(entityId)})`;
-  return `smartscapeEdges "*", from:${JSON.stringify(new Date(startMs).toISOString())}, to:${JSON.stringify(new Date(endMs).toISOString())}
-| filter source_id == ${id} or target_id == ${id}
-| fields source=toString(source_id), target=toString(target_id), relationship=type, neighbor=toString(if(source_id == ${id}, target_id, else:source_id)), name=getNodeName(if(source_id == ${id}, target_id, else:source_id))
-| limit 201`;
+  return topologyNeighborhoodQuery([entityId], startMs, endMs, 201);
+}
+
+function topologyRelationshipQuery(relationship: ImpactRelationship, ids: string, start: string, end: string): string {
+  return `smartscapeEdges ${JSON.stringify(relationship)}, from:${start}, to:${end}
+| filter in(source_id, ${ids}) or in(target_id, ${ids})
+| filter ${impactTopologyRelationshipFilter(relationship)}
+| fields source=toString(source_id), target=toString(target_id), sourceType=source_type, targetType=target_type, relationship=${JSON.stringify(relationship)}, neighbor=toString(if(in(source_id, ${ids}), target_id, else:source_id)), name=getNodeName(if(in(source_id, ${ids}), target_id, else:source_id))`;
+}
+
+export function topologyNeighborhoodQuery(entityIds: string[], startMs: number, endMs: number, limit = 501): string {
+  if (!entityIds.length || entityIds.some(entityId => !CLASSIC_ENTITY_ID.test(entityId)))
+    throw new Error("Topology traversal requires verified Dynatrace entity IDs.");
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Topology query limit must be a positive integer.");
+  const uniqueIds = [...new Set(entityIds)];
+  if (uniqueIds.length > MAX_TOPOLOGY_NEIGHBORHOOD_BATCH_SIZE)
+    throw new Error(`Topology neighborhood queries accept at most ${MAX_TOPOLOGY_NEIGHBORHOOD_BATCH_SIZE} entity IDs to stay within DQL expression limits.`);
+  const ids = `array(${uniqueIds.map(entityId => `toSmartscapeId(${JSON.stringify(entityId)})`).join(", ")})`;
+  const start = JSON.stringify(new Date(startMs).toISOString());
+  const end = JSON.stringify(new Date(endMs).toISOString());
+  const queries = IMPACT_RELATIONSHIPS.map(relationship => topologyRelationshipQuery(relationship, ids, start, end));
+  const appended = queries.slice(1).map(query => `| append [\n${query}\n]`).join("\n");
+  return `${queries[0]}
+${appended}
+| fieldsAdd relationPriority=if(relationship == "calls", 0, else:if(relationship == "runs_on", 1, else:2))
+| sort relationPriority asc, source asc, target asc
+| limit ${limit}`;
 }
 
 export function parseRelatedEntities(records: Record<string, unknown>[]): RelatedEntity[] {
-  if (records.length > 200) throw new Error("More than 200 topology edges were returned; narrow the entity scope before interpreting relationships.");
   return records.map(record => {
     if (typeof record.source !== "string" || typeof record.target !== "string" || typeof record.relationship !== "string" || typeof record.neighbor !== "string")
       throw new Error("Topology returned incomplete entity identities.");
     return {
       source: record.source, target: record.target, relationship: record.relationship,
       neighbor: record.neighbor, name: typeof record.name === "string" ? record.name : record.neighbor,
+      ...(typeof record.sourceType === "string" ? { sourceType: record.sourceType } : {}),
+      ...(typeof record.targetType === "string" ? { targetType: record.targetType } : {}),
     };
   });
 }
 
 export function supportsProblemIdentity(target: DeepDiveTarget | undefined): target is DeepDiveTarget & { entityId: string } {
-  return Boolean(target?.entityId && /^[A-Z_]+-[0-9A-Fa-f]{16}$/.test(target.entityId));
+  return Boolean(target?.entityId && CLASSIC_ENTITY_ID.test(target.entityId));
 }
 
-export function problemOverlapQuery(entityId: string, startMs: number, endMs: number, observedMs: number): string {
+export function problemOverlapQuery(entityId: string, startMs: number, endMs: number, observedMs: number, smartscape = false): string {
+  const identity = smartscape
+    ? `in(toSmartscapeId(${JSON.stringify(entityId)}), smartscape.affected_entity.ids)`
+    : `in(${JSON.stringify(entityId)}, affected_entity_ids)`;
   return `fetch dt.davis.problems, from:${JSON.stringify(new Date(startMs - 60 * 86400000).toISOString())}, to:${JSON.stringify(new Date(observedMs).toISOString())}
 | sort timestamp desc
 | dedup event.id
-| filter in(${JSON.stringify(entityId)}, affected_entity_ids)
+| filter ${identity}
 | filter event.start < toTimestamp(${JSON.stringify(new Date(endMs).toISOString())})
 | filter event.status == "ACTIVE" or isNull(event.end) or event.end > toTimestamp(${JSON.stringify(new Date(startMs).toISOString())})
 | fields id=event.id, title=event.name, start=event.start, end=event.end, status=event.status

@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  countExposure, isCountMetric, overlappingProblems, parseRelatedEntities, parseRetainedProblems, supportsProblemIdentity,
+  countExposure, isCountMetric, isImpactTopologyRelationship, overlappingProblems, parseRelatedEntities, parseRetainedProblems, supportsProblemIdentity, topologyNeighborhoodQuery,
 } = require("./deepDiveContext.ts");
 
 const start = Date.parse("2026-11-01T00:00:00Z");
@@ -23,6 +23,7 @@ test("invalid or truncated problem evidence cannot become a negative overlap fin
   assert.throws(() => parseRetainedProblems(Array(10001).fill({}), start + hour), /incomplete/);
   assert.equal(supportsProblemIdentity({ label: "SERVICE-ABCDEF0123456789" }), false);
   assert.equal(supportsProblemIdentity({ label: "Service", entityId: "SERVICE-ABCDEF0123456789" }), true);
+  assert.equal(supportsProblemIdentity({ label: "Pod", entityId: "K8S_POD-ABCDEF0123456789" }), true);
   assert.equal(supportsProblemIdentity({ label: "Service", entityId: "smartscape-uuid" }), false);
 });
 
@@ -38,10 +39,51 @@ test("measured counts include only elevated buckets and retain missing coverage"
   assert.equal(isCountMetric({ aggregation: "sum", displayUnit: "count" }), true);
 });
 
-test("topology requires exact identities and refuses a capped edge list", () => {
+test("topology requires identities and accepts bounded edge batches larger than the old 200-edge cutoff", () => {
   assert.throws(() => parseRelatedEntities([{ name: "checkout" }]), /identities/);
-  assert.throws(() => parseRelatedEntities(Array(201).fill({})), /200/);
+  const many = Array.from({ length: 201 }, (_, index) => ({
+    source: `SERVICE-${String(index + 1).padStart(16, "0")}`,
+    target: `SERVICE-${String(index + 2).padStart(16, "0")}`,
+    neighbor: `SERVICE-${String(index + 2).padStart(16, "0")}`,
+    relationship: "calls",
+    sourceType: "SERVICE",
+    targetType: "SERVICE",
+  }));
+  assert.equal(parseRelatedEntities(many).length, 201);
   assert.deepEqual(parseRelatedEntities([{ source: "a", target: "b", neighbor: "b", relationship: "calls" }]), [
     { source: "a", target: "b", neighbor: "b", name: "b", relationship: "calls" },
   ]);
+  const query = topologyNeighborhoodQuery(["SERVICE-0000000000000001"], start, start + hour);
+  assert.match(query, /source_type/);
+  assert.match(query, /target_type/);
+  assert.match(query, /smartscapeEdges "calls"/);
+  assert.match(query, /relationship="calls"/);
+  assert.match(query, /\| append \[/);
+  assert.match(query, /limit 501/);
+  assert.doesNotMatch(query, /type ==|relationship=type/);
+  assert.doesNotMatch(query, /DISK|VOLUME|NETWORK_INTERFACE/);
+  assert.ok(topologyNeighborhoodQuery(["K8S_POD-0000000000000001"], start, start + hour).includes('smartscapeEdges "calls"'));
+  const batchIds = Array.from({ length: 10 }, (_, index) => `SERVICE-${String(index + 1).padStart(16, "0")}`);
+  const boundedQuery = topologyNeighborhoodQuery(batchIds, start, start + hour);
+  assert.equal((boundedQuery.match(/toSmartscapeId\(/g) ?? []).length, 200);
+  assert.throws(() => topologyNeighborhoodQuery([...batchIds, "SERVICE-0000000000000011"], start, start + hour), /at most 10 entity IDs/);
+  assert.equal(isImpactTopologyRelationship({
+    source: "SERVICE-0000000000000001", target: "HOST-0000000000000002", neighbor: "HOST-0000000000000002", name: "host", relationship: "runs_on",
+  }), true);
+  assert.equal(isImpactTopologyRelationship({
+    source: "FRONTEND-0000000000000001", target: "SERVICE-0000000000000002", neighbor: "SERVICE-0000000000000002", name: "service", relationship: "calls",
+  }), true);
+  assert.equal(isImpactTopologyRelationship({
+    source: "HOST-0000000000000001", target: "HOST-0000000000000002", neighbor: "HOST-0000000000000002", name: "host", relationship: "calls",
+  }), true);
+  assert.equal(isImpactTopologyRelationship({
+    source: "CUSTOM_DEVICE-0000000000000001", target: "SERVICE-0000000000000002", neighbor: "SERVICE-0000000000000002", name: "service", relationship: "calls",
+  }), true);
+  assert.match(query, /smartscapeEdges "calls"[\s\S]*?\| filter in\(source_id,[^\n]+ or in\(target_id,[^\n]+\n\| filter true/);
+  assert.equal(isImpactTopologyRelationship({
+    source: "HOST-0000000000000001", target: "HOST-0000000000000002", neighbor: "HOST-0000000000000002", name: "peer host", relationship: "belongs_to",
+  }), true);
+  assert.equal(isImpactTopologyRelationship({
+    source: "HOST-0000000000000001", target: "DISK-0000000000000002", neighbor: "DISK-0000000000000002", name: "Disk", relationship: "uses",
+  }), false);
 });

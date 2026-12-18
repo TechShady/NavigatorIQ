@@ -23,6 +23,8 @@ interface PersonaHealthProbeProps {
   behavior: PersonaId;
   generation: string;
   metrics: HeatMetricConfig[];
+  unavailable: string[];
+  fallbackAvailable: boolean;
   thresholds: Partial<ThresholdConfig>;
   healthScoreThresholds?: GlobalSettings["healthScoreThresholds"];
   current: AllQueryResults;
@@ -35,7 +37,7 @@ interface PersonaHealthProbeProps {
   report: (id: PersonaId, generation: string, status: PersonaHealthStatus) => void;
 }
 
-export function PersonaHealthProbe({ id, behavior, generation, metrics, thresholds, healthScoreThresholds, current, previous, timeframe, from, to, interval, seed, report }: PersonaHealthProbeProps) {
+export function PersonaHealthProbe({ id, behavior, generation, metrics, unavailable, fallbackAvailable, thresholds, healthScoreThresholds, current, previous, timeframe, from, to, interval, seed, report }: PersonaHealthProbeProps) {
   const [results, setResults] = useState<Record<number, QueryStatus>>({});
   const update = useCallback((index: number, status: QueryStatus) => {
     setResults((previousResults) => ({ ...previousResults, [index]: status }));
@@ -52,6 +54,7 @@ export function PersonaHealthProbe({ id, behavior, generation, metrics, threshol
   }, [metrics, dqlMetrics, hasStandard, from, to, interval, seed]);
 
   const status = useMemo((): PersonaHealthStatus => {
+    if (unavailable.length) return { state: "error", message: `Metrics unavailable for this application: ${unavailable.join(", ")}.` };
     const states = queries.map((_, index) => results[index]);
     const failedIndex = states.findIndex((result) => result?.state === "error");
     const failed = states[failedIndex];
@@ -68,12 +71,13 @@ export function PersonaHealthProbe({ id, behavior, generation, metrics, threshol
       return result?.state === "ready" ? parseDqlHeatResult(result.records, metric) : null;
     });
     const customMetrics = [...standard, ...dql.filter((metric) => metric !== null)];
+    if ((!fallbackAvailable || metrics.some(metric => metric.appScope)) && !customMetrics.some(metric => metric.timeline.length > 1)) return { state: "error", message: "Application-scoped assessment data is unavailable." };
     const assessment = computeAssessment(current, previous, behavior, thresholds, timeframe, customMetrics.length ? customMetrics : undefined, metrics, healthScoreThresholds);
     if (queries.length > 0 && customMetrics.length === 0 && !assessment.bucketDetails.some((bucket) => bucket.metrics.some((metric) => metrics.some((configured) => !configured.isTraffic && configured.label === metric.label)))) {
       return { state: "error", message: "Configured metrics returned no usable timeline for this timeframe." };
     }
     return assessment.dataAvailable ? { state: "ready", health: assessment.overallHealth } : { state: "error", message: "Assessment data is unavailable." };
-  }, [queries, results, hasStandard, metrics, dqlMetrics, current, previous, behavior, thresholds, timeframe, healthScoreThresholds]);
+  }, [queries, results, hasStandard, metrics, dqlMetrics, current, previous, behavior, thresholds, timeframe, healthScoreThresholds, unavailable, fallbackAvailable]);
 
   useEffect(() => { report(id, generation, status); }, [id, generation, status, report]);
 

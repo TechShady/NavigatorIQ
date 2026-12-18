@@ -1,6 +1,5 @@
 export type PersonaId = string;
 
-export type TimeframeTab = "2h" | "today" | "yesterday" | "7d";
 
 export type Severity = "red" | "yellow" | "green";
 
@@ -73,6 +72,8 @@ export interface HeatMetricConfig {
   displayUnit?: MetricDisplayUnit;
   type?: "single" | "ratio" | "dql";
   displaySuffix?: string;
+  averageOrderValue?: number;
+  averageOrderValueCurrency?: string;
   denominatorKey?: string;
   dqlQuery?: string;
   drilldownQuery?: string;
@@ -82,7 +83,14 @@ export interface HeatMetricConfig {
   drilldownDimensionSecondField?: string;
   drilldownDimensionFirstLabel?: string;
   drilldownDimensionSecondLabel?: string;
+  drilldownDimensionDisplayUnit?: MetricDisplayUnit;
   drilldownLinkTemplate?: string;
+  appFilterField?: string;
+  appFilterValue?: string;
+  /** Runtime-only frontend scope; not saved in metric settings. */
+  appScope?: string;
+  /** Runtime-only guard for Mobile Experience queries; not saved in metric settings. */
+  appScopeType?: "mobile";
   warningThreshold?: number;
   criticalThreshold?: number;
   exploreAppPath?: string;
@@ -98,6 +106,13 @@ export interface PersonaSettings {
   appLinks: AppLink[];
   thresholds: Partial<ThresholdConfig>;
   heatMetrics?: HeatMetricConfig[];
+  appName?: string;
+}
+
+export type FtrPillId = "open" | "forecast" | "diagnose" | "deepDive" | "baseline" | "heatmap" | "dimension" | "impact" | "anomaly" | "simulate" | "skills";
+export interface FtrPillSettings {
+  order: FtrPillId[];
+  hidden: FtrPillId[];
 }
 
 export interface GlobalSettings {
@@ -108,6 +123,7 @@ export interface GlobalSettings {
   deepDiveRiskZ?: number;
   deepDiveLookbackBuckets?: number;
   deepDiveAnalysisDepth?: "30d" | "14d" | "7d";
+  ftrPills?: FtrPillSettings;
 }
 
 export interface SavedSettings {
@@ -116,6 +132,7 @@ export interface SavedSettings {
   customPersonas?: PersonaDef[];
   personaLabels?: Partial<Record<PersonaId, string>>;
   sharedPersonaSettings?: Partial<Record<PersonaId, PersonaSettings>>;
+  deletedBuiltInPersonas?: PersonaId[];
 }
 
 export interface HeatBucketMetric {
@@ -124,8 +141,10 @@ export interface HeatBucketMetric {
   displayValue: string;
   zScore: number;
   isTraffic?: boolean;
+  inverted?: boolean;
   metricKey?: string;
   exploreAppPath?: string;
+  bucketRange?: { from: string; to: string };
 }
 
 export interface HeatBucketDetail {
@@ -275,7 +294,6 @@ export interface AllQueryResults {
 }
 
 export interface TimeframeInfo {
-  tab: TimeframeTab;
   label: string;
   from: string;
   to: string;

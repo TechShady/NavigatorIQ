@@ -2,9 +2,191 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { QueryExecutionClient } = require("@dynatrace-sdk/client-query");
 const { DEFAULT_HEAT_METRICS } = require("./constants.ts");
-const { buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, followTheRedDimensions, parseFrontendDimensionRecords, parseMetricDimensionRecords } = require("./queries.ts");
+const { buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendErrorCohortComparisonQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, followTheRedDimensions, parseFrontendDimensionRecords, parseMetricDimensionRecords } = require("./queries.ts");
 const { summarizeDrillHistory } = require("./drillHistory.ts");
 const { buildDqlDrilldownQuery, parseDqlDrilldownRecords, isMobileSessionDrilldown, getMobileErrorDrilldownFrontend, buildMobileErrorDetailQuery, mobileSessionHistoryWindow, buildMobileSessionDetailQuery, parseMobileSessionHistory, buildDqlDetailQuery, parseDqlHistory, resolveDqlTimeframeEnd, dqlHistoryChunks, aggregateDqlDimensions } = require("./queries.ts");
+
+test("heat series retains only valid returned timestamps for its actual array", () => {
+  const { parseDqlHeatResult, parseCustomHeat } = require("./queries.ts");
+  const metric = { label: "Crashes", metricKey: "", type: "dql", aggregation: "sum" };
+  const timeframe = { start: new Date("2026-12-11T00:00:00Z"), end: new Date("2026-12-11T00:20:00Z") };
+  const expected = { startMs: timeframe.start.getTime(), endMs: timeframe.end.getTime() };
+  assert.deepEqual(parseDqlHeatResult([{ value: [1, 2, 3, 4], timeframe }], metric).timeframe, expected);
+  assert.deepEqual(parseCustomHeat([{ m0: [1, 2, 3, 4], timeframe }], [{ ...metric, type: "standard" }])[0].timeframe, expected);
+  assert.equal(parseDqlHeatResult([{ value: [1, 2, 3, 4] }], metric).timeframe, undefined);
+  assert.equal(parseDqlHeatResult([{ value: [1, 2, 3, 4], timeframe: { start: "invalid", end: timeframe.end } }], metric).timeframe, undefined);
+  assert.equal(parseDqlHeatResult([{ value: 1, timeframe }, { value: 2, timeframe }], metric).timeframe, undefined);
+});
+
+test("Digital application scope filters supported metrics and rejects unmapped custom metrics", () => {
+  const { scopeDigitalMetrics, buildCustomHeatQuery, buildDqlHeatQuery, digitalExpQuery, digitalTimelapseQuery, buildFrontendGroupedHistoryQuery, buildFrontendAffectedHistoryQuery } = require("./queries.ts");
+  const frontend = { label: "LCP", metricKey: "dt.frontend.web.page.largest_contentful_paint", aggregation: "avg", displayUnit: "µs->ms", warningThreshold: 2500 };
+  const custom = { label: "Conversion", metricKey: "", type: "dql", aggregation: "avg", dqlQuery: "fetch bizevents, from:${from}, to:${to}\n| filter event.type == \"a\"\n| makeTimeseries value=count(), interval:${interval}" };
+  assert.deepEqual(scopeDigitalMetrics([frontend, custom], "").metrics, [frontend, custom]);
+  const scoped = scopeDigitalMetrics([frontend, custom, { ...frontend, label: "CPU", metricKey: "dt.host.cpu.usage" }], 'App "A"');
+  assert.deepEqual(scoped.unavailable, ["Conversion", "CPU"]);
+  const expected = `frontend.name == ${JSON.stringify('App "A"')}`;
+  assert.ok(buildCustomHeatQuery(scoped.metrics, "a", "b", "5m").includes(expected));
+  assert.ok(digitalExpQuery("a", "b", 'App "A"').includes(expected));
+  assert.ok(digitalTimelapseQuery("a", "b", "5m", 'App "A"').includes(expected));
+  assert.ok(buildFrontendBreakdownQuery(frontend.metricKey, "LCP", "page.name", "a", "b", 'App "A"').includes(expected));
+  assert.ok(buildFrontendHistoryQuery(frontend.metricKey, "LCP", "page.name", "p", "a", "b", "5m", 'App "A"').includes(expected));
+  assert.ok(buildFrontendGroupedHistoryQuery(frontend.metricKey, "LCP", "page.name", ["p"], "a", "b", "5m", 'App "A"').includes(expected));
+  assert.ok(buildFrontendAffectedHistoryQuery(scoped.metrics[0], "page.name", "p", "browser.name", "a", "b", "5m").includes(expected));
+  assert.ok(buildMetricDimensionQuery(scoped.metrics[0], "page.name", "p", "browser.name", "a", "b", 1).includes(expected));
+  const mapped = { ...custom, appFilterField: "event.provider", appFilterValue: 'provider "A"' };
+  const mappedScope = scopeDigitalMetrics([mapped], "A").metrics[0];
+  const query = buildDqlHeatQuery(mappedScope, "a", "b", "5m");
+  assert.ok(query.includes(`| filter event.provider == ${JSON.stringify(mapped.appFilterValue)}\n| filter event.type`));
+  assert.ok(buildDqlDetailQuery("fetch bizevents, from:${from}, to:${to}\n| filter session == ${row}\n| makeTimeseries value=count(), interval:${interval}", "row", "a", "b", "5m", mappedScope).includes(`event.provider == ${JSON.stringify(mapped.appFilterValue)}`));
+  assert.deepEqual(scopeDigitalMetrics([{ ...mapped, appFilterField: "bad | filter true" }], "A").unavailable, ["Conversion"]);
+  assert.deepEqual(scopeDigitalMetrics([{ ...mapped, dqlQuery: "fetch bizevents\n| summarize value=count()\n| filter ${appFilter}" }], "A").unavailable, ["Conversion"]);
+  assert.deepEqual(scopeDigitalMetrics([{ ...mapped, dqlQuery: "fetch bizevents\n| append [fetch logs]" }], "A").unavailable, ["Conversion"]);
+  assert.deepEqual(scopeDigitalMetrics([{ ...mapped, dqlQuery: "fetch bizevents\n| filter ${appFilter}\n| append [fetch logs]" }], "A").unavailable, ["Conversion"]);
+  const special = { ...mappedScope, appFilterValue: "price$&total" };
+  assert.ok(buildDqlHeatQuery(special, "a", "b", "5m").includes('event.provider == "price$&total"'));
+  assert.throws(() => buildDqlDetailQuery("fetch bizevents, from:${from}, to:${to}\n| summarize value=count()\n| filter ${appFilter} and session == ${row}", "row", "a", "b", undefined, mappedScope), /application filter/);
+});
+
+test("Digital Experience includes an event-based Error Rate metric after Errors", () => {
+  const { buildDqlHeatQuery, scopeDigitalMetrics } = require("./queries.ts");
+  const metrics = DEFAULT_HEAT_METRICS.digital;
+  const errorsIndex = metrics.findIndex(metric => metric.label === "Errors");
+  const metric = metrics[errorsIndex + 1];
+  assert.equal(metric.label, "Error Rate");
+  assert.equal(metric.metricKey, "dt.rum.error.count");
+  assert.equal(metric.displayUnit, "pct");
+
+  const scoped = scopeDigitalMetrics([metric], "Example App").metrics[0];
+  const query = buildDqlHeatQuery(scoped, "from", "to", "5m");
+  assert.match(query, /frontend\.name == "Example App"/);
+  assert.match(query, /countIf\(__errorCount > 0, default:0\), events=count\(default:0\)/);
+  assert.match(query, /errors\[\].*100\.0.*events\[\]/);
+});
+
+test("Mobile application scope enforces mobile type and filters expanded session app names", () => {
+  const { buildConversionCohortComparisonQuery, buildConversionDrilldownQuery, buildConversionAnalysisQueries, buildDqlDetailQuery, buildDqlDrilldownQuery, buildDqlHeatQuery, scopeMobileMetrics } = require("./queries.ts");
+  const sessions = {
+    label: "Sessions", metricKey: "", aggregation: "sum", type: "dql",
+    dqlQuery: `fetch user.sessions, from:\${from}, to:\${to}
+| makeTimeseries value=count(), interval:\${interval}, time:start_time`,
+  };
+  const scopedSessions = scopeMobileMetrics([sessions], "Mobile App").metrics[0];
+  const sessionHeat = buildDqlHeatQuery(scopedSessions, "a", "b", "5m");
+  assert.match(sessionHeat, /\| filter dt\.rum\.application\.type == "mobile"\n\| expand frontend\.name\n\| filter frontend\.name == "Mobile App"\n\| makeTimeseries/);
+  const allMobileSessions = buildDqlHeatQuery(scopeMobileMetrics([sessions], "").metrics[0], "a", "b", "5m");
+  assert.match(allMobileSessions, /\| filter dt\.rum\.application\.type == "mobile"\n\| makeTimeseries/);
+  assert.doesNotMatch(allMobileSessions, /expand frontend\.name|filter frontend\.name/);
+  const breakdown = buildDqlDrilldownQuery({
+    ...scopedSessions,
+    dimensionConfig: { dimensions: "frontend.name" },
+    dqlQuery: `fetch user.sessions, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"
+| makeTimeseries value=count(), interval:\${interval}, time:start_time`,
+  }, "a", "b", "5m");
+  assert.match(breakdown, /\| expand frontend\.name\n\| filter frontend\.name == "Mobile App"/);
+
+  const conversion = {
+    label: "Conversion Rate", metricKey: "", aggregation: "avg", type: "dql", averageOrderValue: 125,
+    dqlQuery: `fetch user.events, from:\${from}, to:\${to}
+| filter dt.rum.user_type == "real_user"
+| filter isNotNull(dt.rum.session.id)
+| makeTimeseries sessions=countDistinctExact(dt.rum.session.id), converted=countDistinctExact(if(matchesPhrase(view.name, "/checkout/") or matchesPhrase(page.name, "/checkout/"), dt.rum.session.id)), interval:\${interval}
+| fieldsAdd value=iCollectArray(if(sessions[] > 0, toDouble(coalesce(converted[], 0)) * 100.0 / toDouble(sessions[]), else:0.0))`,
+  };
+  const scopedConversion = scopeMobileMetrics([conversion], "Mobile App").metrics[0];
+  const conversionHeat = buildDqlHeatQuery(scopedConversion, "a", "b", "5m");
+  assert.match(conversionHeat, /\| filter dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Mobile App"\n\| filter dt\.rum\.user_type/);
+  const comparison = buildConversionCohortComparisonQuery(scopedConversion, "geo.country.name", "US", "a", "b");
+  assert.match(comparison, /\| filter dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Mobile App"/);
+  const drilldown = buildConversionDrilldownQuery(scopedConversion, "geo.country.name", "a", "b", "5m");
+  assert.match(drilldown, /\| filter dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Mobile App"/);
+  const analysis = buildConversionAnalysisQueries(scopedConversion, "geo.country.name");
+  const history = buildDqlDetailQuery(analysis.historyQuery, "US", '"a"', '"b"', "1h", scopedConversion);
+  assert.match(history, /\| filter dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Mobile App"/);
+  assert.equal(scopedConversion.averageOrderValue, 125);
+  assert.deepEqual(scopeMobileMetrics([{ ...conversion, dqlQuery: "fetch bizevents\n| makeTimeseries value=count(), interval:${interval}" }], "Mobile App").unavailable, ["Conversion Rate"]);
+  const webOnly = { ...sessions, dqlQuery: sessions.dqlQuery.replace("| makeTimeseries", '| filter dt.rum.application.type == "web"\n| makeTimeseries') };
+  assert.deepEqual(scopeMobileMetrics([webOnly], "Mobile App").unavailable, ["Sessions"]);
+});
+
+test("conversion breakdown groups independent distinct sessions and fails closed on unsupported formulas", () => {
+  const { buildConversionDrilldownQuery, scopeDigitalMetrics } = require("./queries.ts");
+  const metric = {
+    label: "Rate", metricKey: "", type: "dql", aggregation: "avg", appFilterField: "event.provider", appFilterValue: "example",
+    dqlQuery: `fetch bizevents, from:\${from}, to:\${to}
+| filter event.type == "cart" or event.type == "purchase"
+| makeTimeseries carts = countDistinctExact(if(event.type == "cart", sessionId)), purchases = countDistinctExact(if(event.type == "purchase", sessionId)), interval:\${interval}
+| fieldsAdd value = iCollectArray(if(carts[] > 0, toDouble(coalesce(purchases[], 0)) / toDouble(carts[]) * 100.0, else: 0.0))`,
+  };
+  const scoped = scopeDigitalMetrics([metric], "Example").metrics[0];
+  const query = buildConversionDrilldownQuery(scoped, "geo.country, browser.name", "a", "b", "5m");
+  assert.match(query, /\| filter event\.provider == "example"/);
+  assert.match(query, /carts=countDistinctExact\(if\(event\.type == "cart", sessionId\)\)/);
+  assert.match(query, /purchases=countDistinctExact\(if\(event\.type == "purchase", sessionId\)\)/);
+  assert.match(query, /by:\{geo\.country, browser\.name\}/);
+  assert.match(query, /if\(carts > 0, toDouble\(coalesce\(purchases, 0\)\) \/ toDouble\(carts\) \* 100\.0, else:0\.0\)/);
+  assert.match(query, /\| fields displayName=.*value, numerator=purchases, denominator=carts/);
+  assert.match(query, /\| sort value asc/);
+  assert.throws(() => buildConversionDrilldownQuery(metric, "country | fetch logs", "a", "b", "5m"), /field names/);
+  assert.throws(() => buildConversionDrilldownQuery(metric, "", "a", "b", "5m"), /at least one/);
+  assert.equal(buildConversionDrilldownQuery({ ...metric, dqlQuery: metric.dqlQuery.replace("* 100.0", "* 50.0") }, "country", "a", "b", "5m"), undefined);
+  assert.equal(buildConversionDrilldownQuery({ ...metric, dqlQuery: metric.dqlQuery.replace('sessionId)), interval:', 'otherId)), interval:') }, "country", "a", "b", "5m"), undefined);
+});
+
+test("RUM conversion is app-scoped automatically and supports a session breakdown", () => {
+  const { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDetailQuery, buildDqlHeatQuery, parseDqlHeatResult, scopeDigitalMetrics } = require("./queries.ts");
+  const metric = {
+    label: "Conversion Rate", metricKey: "", type: "dql", aggregation: "avg",
+    appFilterValue: "dynatrace.experience.vitals",
+    dqlQuery: `fetch user.events, from:\${from}, to:\${to}
+| filter frontend.name == "Astroshop"
+| filter dt.rum.user_type == "real_user"
+| filter characteristics.has_navigation or characteristics.has_view_summary or characteristics.has_page_summary
+| filter isNotNull(dt.rum.session.id)
+| makeTimeseries sessions = countDistinctExact(dt.rum.session.id),
+    converted = countDistinctExact(if(matchesPhrase(view.name, "/cart/checkout/") or matchesPhrase(page.name, "/cart/checkout/"), dt.rum.session.id)),
+    interval:\${interval}
+| fieldsAdd value = iCollectArray(if(sessions[] > 0, toDouble(coalesce(converted[], 0)) * 100.0 / toDouble(sessions[]), else: 0.0))`,
+  };
+  const scoped = scopeDigitalMetrics([metric], "Astroshop");
+  assert.deepEqual(scoped.unavailable, []);
+  const heatQuery = buildDqlHeatQuery(scoped.metrics[0], "a", "b", "5m");
+  assert.match(heatQuery, /\| filter frontend\.name == "Astroshop"/);
+  assert.doesNotMatch(heatQuery, /dynatrace\.experience\.vitals/);
+  assert.equal((heatQuery.match(/\| filter frontend\.name == "Astroshop"/g) ?? []).length, 1);
+  const breakdown = buildConversionDrilldownQuery(scoped.metrics[0], "geo.country.name, browser.name", "a", "b", "5m");
+  assert.match(breakdown, /\| filter frontend\.name == "Astroshop"/);
+  assert.match(breakdown, /sessions=countDistinctExact\(dt\.rum\.session\.id\)/);
+  assert.match(breakdown, /matchesPhrase\(view\.name, "\/cart\/checkout\/"\) or matchesPhrase\(page\.name, "\/cart\/checkout\/"\)/);
+  assert.match(breakdown, /by:\{geo\.country\.name, browser\.name\}/);
+  assert.match(breakdown, /fields displayName=.*value, numerator=converted, denominator=sessions/);
+  const analysis = buildConversionAnalysisQueries(scoped.metrics[0], "geo.country.name");
+  assert.ok(analysis);
+  assert.match(analysis.historyQuery, /conversionDisplayName=coalesce\(toString\(geo\.country\.name\), "Unknown"\)/);
+  assert.match(analysis.historyQuery, /conversionDisplayName == \$\{row\}/);
+  assert.match(analysis.historyQuery, /makeTimeseries sessions=countDistinctExact\(dt\.rum\.session\.id\), converted=countDistinctExact/);
+  assert.match(analysis.historyQuery, /fieldsAdd value=iCollectArray\(if\(sessions\[\] > 0/);
+  assert.match(analysis.dimensionQuery, /by:\{country=geo\.country\.iso_code, os=os\.name\}/);
+  assert.match(analysis.dimensionQuery, /denominator=countDistinctExact/);
+  assert.match(analysis.dimensionQuery, /numerator=countDistinctExact/);
+  assert.doesNotMatch(analysis.dimensionQuery, /\| fields country=/);
+  const historyQuery = buildDqlDetailQuery(analysis.historyQuery, "US", '"2026-01-01T00:00:00Z"', '"2026-01-02T00:00:00Z"', "1h", scoped.metrics[0]);
+  assert.match(historyQuery, /conversionDisplayName == "US"/);
+  assert.match(historyQuery, /frontend\.name == "Astroshop"/);
+  const dimensionQuery = buildDqlDetailQuery(analysis.dimensionQuery, "US", '"2026-01-01T00:00:00Z"', '"2026-01-02T00:00:00Z"', undefined, scoped.metrics[0]);
+  assert.match(dimensionQuery, /conversionDisplayName == "US"/);
+  assert.match(dimensionQuery, /by:\{country=geo\.country\.iso_code, os=os\.name\}/);
+  assert.equal(parseDqlHeatResult([{ value: [100, 100] }], scoped.metrics[0]).fmt(100), "100.00%");
+  const conversionValues = parseDqlHeatResult(
+    [{ value: [95.1, 97.05] }],
+    { ...scoped.metrics[0], displayUnit: "ns->ms", displaySuffix: undefined },
+  );
+  assert.deepEqual(conversionValues.timeline, [95.1, 97.05]);
+  assert.equal(conversionValues.fmt(conversionValues.timeline[0]), "95.10%");
+  assert.equal(buildConversionDrilldownQuery({ ...metric, dqlQuery: metric.dqlQuery.replace("* 100.0", "* 50.0") }, "browser.name", "a", "b", "5m"), undefined);
+  assert.deepEqual(scopeDigitalMetrics([{ ...metric, appFilterField: "bad | filter true" }], "Astroshop").unavailable, ["Conversion Rate"]);
+});
 
 test("health and timeline queries omit automatic intervals while preserving explicit intervals", () => {
   const { serviceHealthQuery, databaseQuery, deploymentTimelineQuery, platformTimelineQuery, logErrorsQuery, hostHealthQuery, networkErrorsQuery } = require("./queries.ts");
@@ -26,16 +208,17 @@ test("service error rate is calculated after request and error totals", () => {
 
 test("service breakdown accepts the saved entityName dimension and returns the raw entity ID", () => {
   const query = buildEntityBreakdownQuery("dt.service.request.response_time", "dt.entity.service", "now()-2h", "now()", 0.000001, "entityName(dt.entity.service)");
-  assert.match(query, /by:\{dt\.entity\.service\}/);
-  assert.match(query, /entityId=toString\(dt\.entity\.service\), dimensionValue=toString\(dt\.entity\.service\), displayName=coalesce\(entityName\(dt\.entity\.service\)/);
+  assert.match(query, /by:\{dt\.smartscape\.service\}/);
+  assert.match(query, /entityId=toString\(dt\.smartscape\.service\), dimensionValue=toString\(dt\.smartscape\.service\), displayName=coalesce\(getNodeName\(dt\.smartscape\.service\)/);
+  assert.doesNotMatch(query, /entityName\(/);
   assert.match(query, /avg=val \* 0\.000001/);
 });
 
 test("service breakdown groups each configured field independently and uses total requests for error rates", () => {
   const dimensions = followTheRedDimensions("entityName(dt.entity.service), endpoint.name", ["dt.entity.service"]);
-  assert.deepEqual(dimensions, ["dt.entity.service", "endpoint.name"]);
+  assert.deepEqual(dimensions, ["dt.smartscape.service", "endpoint.name"]);
   const queries = dimensions.map(field => buildEntityBreakdownQuery("dt.service.request.failure_rate", "dt.entity.service", "now()-2h", "now()", 1, field));
-  assert.match(queries[0], /by:\{dt\.entity\.service\}/);
+  assert.match(queries[0], /by:\{dt\.smartscape\.service\}/);
   assert.match(queries[1], /by:\{endpoint\.name\}/);
   assert.match(queries[1], /entityId="", dimensionValue=toString\(endpoint\.name\)/);
   const query = queries[0];
@@ -45,14 +228,131 @@ test("service breakdown groups each configured field independently and uses tota
   assert.throws(() => buildEntityBreakdownQuery("dt.service.request.count", "dt.entity.service", "now()-2h", "now()", 1, "entityName(dt.entity.service).handler"), /must be metric field names/);
 });
 
-test("frontend app and cleaned page breakdowns and history use the selected dimension independently", () => {
+test("legacy saved dimensions map to supported Smartscape fields without inventing custom-device identities", () => {
+  assert.deepEqual(
+    followTheRedDimensions("entityName(dt.entity.host), dt.entity.service, entityName(dt.entity.process_group_instance), dt.entity.cloud_application_namespace, entityName(dt.entity.custom_device)", []),
+    ["dt.smartscape.host", "dt.smartscape.service", "dt.smartscape.process", "dt.smartscape.k8s_namespace", "dt.entity.custom_device"],
+  );
+  const query = buildEntityBreakdownQuery("dt.network.example", "dt.entity.custom_device", "a", "b", 1, "entityName(dt.entity.custom_device)");
+  assert.match(query, /displayName=toString\(dt\.entity\.custom_device\)/);
+  assert.doesNotMatch(query, /entityName\(|getNodeName\(/);
+});
+
+test("saved built-in span metrics inherit Smartscape queries while custom DQL remains unchanged", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const defaults = resolvePersonaHeatMetrics("developer");
+  const spanMetrics = defaults.filter(metric => ["Chatty APIs", "Circular Deps", "Slow Consumers"].includes(metric.label));
+  assert.equal(spanMetrics.length, 3);
+  const saved = spanMetrics.map(metric => ({ ...metric, dqlQuery: "fetch spans | fields entityName(dt.entity.service)" }));
+  const custom = { label: "Custom", metricKey: "", aggregation: "avg", type: "dql", dqlQuery: "fetch logs | fields entityName(dt.entity.host)" };
+  const resolved = resolvePersonaHeatMetrics("developer", [...saved, custom]);
+  for (const metric of resolved.filter(metric => spanMetrics.some(item => item.label === metric.label))) {
+    assert.match(metric.dqlQuery, /getNodeName\(dt\.smartscape\.service\)/);
+    assert.doesNotMatch(metric.dqlQuery, /entityName\(/);
+  }
+  assert.equal(resolved.find(metric => metric.label === "Custom").dqlQuery, custom.dqlQuery);
+});
+
+test("DBA and Network defaults provide scoped FTR queries and preserve saved overrides", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const { buildDqlDrilldownQuery } = require("./queries.ts");
+  const dba = resolvePersonaHeatMetrics("dba");
+  const network = resolvePersonaHeatMetrics("network");
+  assert.equal(dba.length, 6);
+  assert.equal(network.length, 5);
+  for (const metric of [...dba, ...network]) {
+    const query = buildDqlDrilldownQuery(metric, "now()-2h", "now()", "5m");
+    assert.ok(query, metric.label);
+    assert.match(query, /from:now\(\)-2h/);
+    assert.match(query, /to:now\(\)/);
+    assert.match(query, /displayName/);
+    assert.match(query, /value/);
+    assert.doesNotMatch(query, /\$\{/);
+    assert.doesNotMatch(query, /entityName\(/);
+    if (network.includes(metric)) {
+      assert.ok(query.includes(`sum(${metric.metricKey}, scalar:true)`));
+      assert.match(query, /by:\{dt\.smartscape\.host\}/);
+      assert.match(query, /getNodeName\(dt\.smartscape\.host\)/);
+    } else {
+      assert.match(query, /by:\{db\.system, db\.namespace\}/);
+    }
+  }
+  assert.match(dba.find(metric => metric.label === "N+1 Queries").drilldownQuery, /aggregation\.count > 1/);
+  for (const persona of ["dba", "network"]) {
+    const [first, second, third] = resolvePersonaHeatMetrics(persona);
+    const { drilldownQuery, ...legacy } = first;
+    const customQuery = "fetch spans | summarize displayName=\"custom\", value=count()";
+    const resolved = resolvePersonaHeatMetrics(persona, [legacy, { ...second, drilldownQuery: customQuery }, { ...third, drilldownQuery: "" }]);
+    assert.equal(resolved[0].drilldownQuery, drilldownQuery);
+    assert.equal(resolved[1].drilldownQuery, customQuery);
+    assert.equal(resolved[2].drilldownQuery, "");
+    if (persona === "network") {
+      const oldQuery = first.drilldownQuery.replace(", entityId=toString(dt.smartscape.host), value", ", value");
+      assert.equal(resolvePersonaHeatMetrics(persona, [{ ...first, drilldownQuery: oldQuery }])[0].drilldownQuery, first.drilldownQuery);
+    }
+  }
+});
+
+test("DBA and Network row details use the same selected label and preserve customized queries", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const { buildDqlDetailQuery, aggregateDqlDimensions } = require("./queries.ts");
+  const row = 'name / "quoted"\\value';
+  for (const persona of ["dba", "network"]) {
+    const defaults = resolvePersonaHeatMetrics(persona);
+    for (const metric of defaults) {
+      const history = buildDqlDetailQuery(metric.drilldownHistoryQuery, row, '"2026-01-01T00:00:00Z"', '"2026-01-02T00:00:00Z"', "1h", metric);
+      const dimensions = buildDqlDetailQuery(metric.drilldownDimensionQuery, row, '"2026-01-01T00:00:00Z"', '"2026-01-02T00:00:00Z"', undefined, metric);
+      assert.ok(metric.dimensionConfig?.dimensions, metric.label);
+      assert.ok(history.includes(`== ${JSON.stringify(row)}`), metric.label);
+      assert.ok(dimensions.includes(`== ${JSON.stringify(row)}`), metric.label);
+      assert.match(history, /interval:1h/);
+      assert.match(history, /\| fieldsAdd value=(?:toDouble\(value\[\]\)|repeated\[\] - toDouble\(groups\[\]\))/);
+      assert.match(dimensions, /country/);
+      assert.match(dimensions, /os/);
+      assert.match(dimensions, /value/);
+      assert.doesNotMatch(history + dimensions, /\$\{|entityName\(/);
+      if (persona === "network") {
+        assert.ok(history.includes(`sum(${metric.metricKey})`));
+        assert.ok(dimensions.includes(`sum(${metric.metricKey}, scalar:true)`));
+        assert.match(dimensions, /dt\.smartscape\.process/);
+      } else {
+        assert.match(history, /db\.namespace/);
+        assert.match(dimensions, /db\.operation\.name/);
+        assert.equal(metric.drilldownDimensionDisplayUnit, "count");
+      }
+    }
+    const [first, second, third] = defaults;
+    const { drilldownHistoryQuery, drilldownDimensionQuery, dimensionConfig, drilldownDimensionFirstLabel, drilldownDimensionSecondLabel, drilldownDimensionDisplayUnit, ...legacy } = first;
+    const customRows = { ...second, drilldownQuery: "custom row query", drilldownHistoryQuery: undefined, drilldownDimensionQuery: undefined, dimensionConfig: undefined };
+    const customDetails = { ...third, drilldownHistoryQuery: "custom history", drilldownDimensionQuery: "custom dimensions", drilldownDimensionDisplayUnit: "raw" };
+    const resolved = resolvePersonaHeatMetrics(persona, [legacy, customRows, customDetails]);
+    assert.equal(resolved[0].drilldownHistoryQuery, drilldownHistoryQuery);
+    assert.equal(resolved[0].drilldownDimensionQuery, drilldownDimensionQuery);
+    assert.deepEqual(resolved[0].dimensionConfig, dimensionConfig);
+    assert.equal(resolved[0].drilldownDimensionFirstLabel, drilldownDimensionFirstLabel);
+    assert.equal(resolved[0].drilldownDimensionSecondLabel, drilldownDimensionSecondLabel);
+    assert.equal(resolved[0].drilldownDimensionDisplayUnit, drilldownDimensionDisplayUnit);
+    assert.equal(resolved[1].drilldownHistoryQuery, undefined);
+    assert.equal(resolved[1].drilldownDimensionQuery, undefined);
+    assert.equal(resolved[1].dimensionConfig, undefined);
+    assert.equal(resolved[2].drilldownHistoryQuery, "custom history");
+    assert.equal(resolved[2].drilldownDimensionQuery, "custom dimensions");
+    assert.equal(resolved[2].drilldownDimensionDisplayUnit, "raw");
+  }
+  assert.deepEqual(aggregateDqlDimensions([{ country: "SELECT", os: "Checkout", value: 2 }, { country: "SELECT", os: "Other", value: 3 }], "country"), [{ name: "SELECT", value: 5 }]);
+});
+
+test("frontend app and page breakdowns resolve a root entity only from a unique frontend", () => {
   const app = buildFrontendBreakdownQuery("dt.frontend.user_action.duration", "Duration", "frontend.name", "a", "b");
   const page = buildFrontendBreakdownQuery("dt.frontend.user_action.duration", "Duration", "page.name", "a", "b");
   assert.match(app, /by:\{displayName=toString\(frontend\.name\)\}/);
   assert.match(app, /frontendCount == 1 and missingFrontend == 0/);
   assert.doesNotMatch(app, /isNotNull\(page\.name\)|sub=|displayName=page\.name/);
   assert.match(page, /by:\{displayName=toString\(arrayElement\(splitString/);
-  assert.match(page, /entityId=""/);
+  assert.match(page, /frontendEntityId=takeAny\(toString\(dt\.smartscape\.frontend\)\)/);
+  assert.match(page, /frontendCount=countDistinctExact\(dt\.smartscape\.frontend\)/);
+  assert.match(page, /entityId=if\(frontendCount == 1 and missingFrontend == 0/);
+  assert.match(page, /entityName=if\(frontendCount == 1 and missingFrontend == 0, coalesce\(frontendName, displayName\)/);
   assert.doesNotMatch(page, /by:\{displayName=frontend\.name|isNotNull\(frontend\.name\)/);
   const name = '/page"\\test';
   const history = buildFrontendHistoryQuery("dt.frontend.user_action.duration", "Duration", "page.name", name, "a", "b", "5m");
@@ -70,8 +370,8 @@ test("metric dimension charts scope and aggregate the configured field within th
   const metric = { label: "CPU", metricKey: "dt.host.cpu.usage", aggregation: "avg", displayUnit: "pct" };
   const query = buildMetricDimensionQuery(metric, "dt.entity.host", 'HOST-"one', "host.os", "now()-2h", "now()", 1);
   assert.match(query, /timeseries value=avg\(dt\.host\.cpu\.usage, scalar:true\)/);
-  assert.match(query, /by:\{dt\.entity\.host, host\.os\}/);
-  assert.ok(query.includes(`toString(dt.entity.host) == ${JSON.stringify('HOST-"one')}`));
+  assert.match(query, /by:\{dt\.smartscape\.host, host\.os\}/);
+  assert.ok(query.includes(`toString(dt.smartscape.host) == ${JSON.stringify('HOST-"one')}`));
   assert.match(query, /fields name=toString\(host\.os\), value/);
   const same = buildMetricDimensionQuery(metric, "host.os", "Linux", "host.os", "a", "b", 1);
   assert.match(same, /by:\{host\.os\}/);
@@ -104,8 +404,9 @@ test("frontend dimensions accept Grail long strings and reject invalid counts an
 test("frontend chart defaults populate existing metrics while preserving user choices", () => {
   const { resolvePersonaHeatMetrics } = require("./constants.ts");
   const defaults = resolvePersonaHeatMetrics("digital");
-  assert.ok(defaults.every(metric => metric.drilldownDimensionFirstField === "geo.country.iso_code" && metric.drilldownDimensionSecondField === "browser.name"));
-  const [original] = defaults;
+  const nativeMetrics = defaults.filter(metric => metric.type !== "dql" && !metric.dqlQuery?.trim());
+  assert.ok(nativeMetrics.every(metric => metric.drilldownDimensionFirstField === "geo.country.iso_code" && metric.drilldownDimensionSecondField === "browser.name"));
+  const [original] = nativeMetrics;
   const saved = { ...original, drilldownDimensionFirstField: "geo.city.name", drilldownDimensionFirstLabel: "City", drilldownDimensionSecondField: "", drilldownDimensionSecondLabel: "" };
   const [custom] = resolvePersonaHeatMetrics("digital", [saved]);
   assert.equal(custom.drilldownDimensionFirstField, "geo.city.name");
@@ -357,6 +658,9 @@ test("dimension session rates aggregate counts before dividing, with session-wei
   assert.equal(ios.numerator, 1);
   assert.ok(Math.abs(ios.avg - 100 / 12) < 1e-12);
   assert.deepEqual(aggregateDqlDimensions([], "os"), []);
+  assert.deepEqual(aggregateDqlDimensions([
+    { country: "US", os: "iOS", numerator: "2", denominator: "5" },
+  ], "country"), [{ name: "US", value: 5, numerator: 2, denominator: 5, avg: 40, unit: "%" }]);
 });
 
 test("dimension count queries remain additive and preserve unknown labels", () => {
@@ -371,7 +675,7 @@ test("dimension rates reject incomplete, mixed, invalid and impossible counts", 
   const valid = { country: "US", os: "iOS", numerator: 1, denominator: 10 };
   for (const invalid of [
     { ...valid, numerator: undefined },
-    { ...valid, numerator: "1" },
+    { ...valid, numerator: "not-a-number" },
     { ...valid, numerator: -1 },
     { ...valid, numerator: 11 },
     { ...valid, denominator: 0 },
@@ -381,6 +685,13 @@ test("dimension rates reject incomplete, mixed, invalid and impossible counts", 
   ]) assert.throws(() => aggregateDqlDimensions([invalid], "country"), /Dimension query/);
   assert.throws(() => aggregateDqlDimensions([valid, { country: "US", os: "iOS", value: 2 }], "country"), /Dimension query/);
   assert.throws(() => aggregateDqlDimensions([{ ...valid, denominator: Number.MAX_VALUE }, { ...valid, denominator: Number.MAX_VALUE }], "country"), /numeric range/);
+});
+
+test("conversion drill-down rows preserve validated numerator and denominator counts", () => {
+  assert.deepEqual(parseDqlDrilldownRecords([
+    { displayName: "US", value: "75", numerator: "3", denominator: "4" },
+  ]), [{ displayName: "US", value: 75, numerator: 3, denominator: 4 }]);
+  assert.equal(parseDqlDrilldownRecords([{ displayName: "US", value: 75, numerator: 5, denominator: 4 }]), null);
 });
 
 test("built-in mobile metrics produce fully scoped drill, history and dimension queries", () => {
@@ -393,30 +704,42 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
     const drill = buildDqlDrilldownQuery(metric, from, to, "15m");
     const history = buildDqlDetailQuery(metric.drilldownHistoryQuery, row, from, to, "15m");
     const dimensions = buildDqlDetailQuery(metric.drilldownDimensionQuery, row, from, to);
+    const eventRate = metric.label === "Error Rate";
     for (const query of [main, drill, history, dimensions]) {
-      assert.match(query, /fetch user\.sessions/);
+      assert.match(query, eventRate ? /fetch user\.events/ : /fetch user\.sessions/);
       assert.match(query, /dt\.rum\.application\.type == "mobile"/);
       assert.ok(query.includes(`from:${from}, to:${to}`));
       assert.doesNotMatch(query, /\$\{/);
     }
     for (const query of [main, history]) {
-      assert.match(query, /interval:15m, time:start_time/);
       assert.match(query, /nonempty:true/);
-      assert.match(query, /value=toDouble\(value\[\]\)/);
+      if (eventRate) {
+        assert.match(query, /interval:15m/);
+        assert.match(query, /value=iCollectArray\(if\(events\[\] > 0/);
+        assert.doesNotMatch(query, /time:start_time|sessionRate|error\.count/);
+      } else {
+        assert.match(query, /interval:15m, time:start_time/);
+        assert.match(query, /value=toDouble\(value\[\]\)/);
+      }
     }
     assert.match(drill, /by:\{displayName=frontend\.name\}/);
-    assert.match(drill, /value=toDouble\(value\)/);
     for (const query of [history, dimensions]) {
       assert.ok(query.includes(`frontend.name == ${JSON.stringify(row)}`));
     }
     assert.match(dimensions, /by:\{country=geo\.country\.name, os=os\.name\}/);
     if (metric.displayUnit === "pct") {
-      assert.match(main, /avg\(sessionRate, default:0\)/);
-      assert.match(drill, /value=avg\(sessionRate\)/);
       assert.match(dimensions, /numerator=countIf\(.+\), denominator=count\(\)/);
       assert.match(dimensions, /numerator=toDouble\(numerator\), denominator=toDouble\(denominator\)/);
+      if (eventRate) {
+        assert.match(main, /errors=countIf\(characteristics\.has_error == true, default:0\), events=count\(default:0\)/);
+        assert.match(drill, /value=if\(denominator > 0, toDouble\(numerator\) \* 100\.0 \/ toDouble\(denominator\)/);
+      } else {
+        assert.match(main, /avg\(sessionRate, default:0\)/);
+        assert.match(drill, /value=avg\(sessionRate\)/);
+      }
     } else {
       assert.match(dimensions, /value=toDouble\(value\)/);
+      assert.match(drill, /value=toDouble\(value\)/);
     }
   }
 });
@@ -436,4 +759,74 @@ test("Mobile Experience rate defaults show one percent sign without scaling the 
   }
   const overridden = resolvePersonaHeatMetrics("mobile", [{ ...rates[0], displaySuffix: "" }]);
   assert.equal(parseDqlHeatResult([{ value: [1, 3] }], overridden.find(metric => metric.label === rates[0].label)).fmt(3), "3.00%");
+});
+
+test("Mobile Error Rate uses error events and remains scoped to the selected mobile app", () => {
+  const { buildDqlHeatQuery, buildDqlDrilldownQuery, buildDqlDetailQuery, scopeMobileMetrics } = require("./queries.ts");
+  const metric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === "Error Rate");
+  const scoped = scopeMobileMetrics([metric], "Example App").metrics[0];
+  const from = '"2026-12-18T10:00:00Z"';
+  const to = '"2026-12-18T11:00:00Z"';
+  const queries = [
+    buildDqlHeatQuery(scoped, from, to, "5m"),
+    buildDqlDrilldownQuery(scoped, from, to, "5m"),
+    buildDqlDetailQuery(scoped.drilldownHistoryQuery, "Example App", from, to, "5m", scoped),
+    buildDqlDetailQuery(scoped.drilldownDimensionQuery, "Example App", from, to, undefined, scoped),
+  ];
+  for (const query of queries) {
+    assert.match(query, /fetch user\.events/);
+    assert.match(query, /dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Example App"/);
+    assert.doesNotMatch(query, /fetch user\.sessions|sessionRate|error\.count/);
+  }
+  assert.match(queries[0], /countIf\(characteristics\.has_error == true/);
+  assert.match(queries[0], /events=count\(default:0\)/);
+});
+
+test("Impact cohorts compare selected conversion dimensions and measured user-action duration groups", () => {
+  const { buildConversionCohortComparisonQuery, buildFrontendErrorCohortComparisonQuery, buildUserActionCohortQuery } = require("./queries.ts");
+  const conversionMetric = {
+    label: "Conversion Rate",
+    dqlQuery: `fetch user.events, from:\${from}, to:\${to}
+| filter frontend.name == "Astroshop"
+| filter dt.rum.user_type == "real_user"
+| filter isNotNull(dt.rum.session.id)
+| makeTimeseries sessions=countDistinctExact(dt.rum.session.id), converted=countDistinctExact(if(matchesPhrase(view.name, "/cart/checkout/") or matchesPhrase(page.name, "/cart/checkout/"), dt.rum.session.id)), interval:\${interval}
+| fieldsAdd value=iCollectArray(if(sessions[] > 0, toDouble(coalesce(converted[], 0)) * 100.0 / toDouble(sessions[]), else:0.0))`,
+  };
+  const comparison = buildConversionCohortComparisonQuery(conversionMetric, "geo.country.name", "US", "from", "to");
+  assert.match(comparison, /__impactDimension = coalesce\(toString\(geo\.country\.name\), "Unknown"\)/);
+  assert.match(comparison, /selectedSessions=countDistinctExact\(if\(__impactDimension == "US"/);
+  assert.match(comparison, /baselineConverted=countDistinctExact\(if\(\(__impactDimension != "US"\) and/);
+  const errorMetric = { metricKey: "dt.frontend.error.count", appScope: "Astroshop" };
+  const pageError = buildFrontendErrorCohortComparisonQuery(errorMetric, conversionMetric, "page.name", "/", "from", "to");
+  assert.match(pageError, /frontend\.name == "Astroshop"/);
+  assert.match(pageError, /errorEvents=countIf\(__impactErrorCount > 0 and toString\(arrayElement\(splitString/);
+  assert.match(pageError, /== "\/"/);
+  assert.match(pageError, /conversionEvents=countIf\(matchesPhrase\(view\.name/);
+  assert.match(pageError, /affectedConverted=countIf\(errorEvents > 0 and conversionEvents > 0\)/);
+  assert.match(pageError, /baselineConverted=countIf\(errorEvents == 0 and conversionEvents > 0\)/);
+  const appError = buildFrontendErrorCohortComparisonQuery(errorMetric, conversionMetric, "frontend.name", "Astroshop", "from", "to");
+  assert.match(appError, /errorEvents=countIf\(__impactErrorCount > 0\)/);
+  const unscopedConversion = { ...conversionMetric, dqlQuery: conversionMetric.dqlQuery.replace('| filter frontend.name == "Astroshop"\n', "") };
+  const scopedPageError = buildFrontendErrorCohortComparisonQuery(errorMetric, unscopedConversion, "page.name", "/", "from", "to");
+  assert.match(scopedPageError, /fetch user\.events, from:from, to:to\n\| filter frontend\.name == "Astroshop"/);
+  const placeholderConversion = { ...conversionMetric, dqlQuery: conversionMetric.dqlQuery.replace('| filter frontend.name == "Astroshop"', '| filter ${appFilter}') };
+  const placeholderPageError = buildFrontendErrorCohortComparisonQuery(errorMetric, placeholderConversion, "page.name", "/", "from", "to");
+  assert.match(placeholderPageError, /frontend\.name == "Astroshop"/);
+  assert.doesNotMatch(placeholderPageError, /\$\{appFilter\}/);
+  assert.equal(buildFrontendErrorCohortComparisonQuery({ ...errorMetric, appScope: "Other" }, conversionMetric, "page.name", "/", "from", "to"), undefined);
+  assert.equal(buildFrontendErrorCohortComparisonQuery({ metricKey: "dt.frontend.error.count" }, conversionMetric, "page.name", "/", "from", "to"), undefined);
+  assert.equal(buildFrontendErrorCohortComparisonQuery(errorMetric, { ...conversionMetric, dqlQuery: conversionMetric.dqlQuery.replace('frontend.name == "Astroshop"', 'frontend.name == "Other"') }, "page.name", "/", "from", "to"), undefined);
+  const durationMetric = {
+    metricKey: "dt.frontend.user_action.duration",
+    warningThreshold: 1000,
+    appScope: "Astroshop",
+  };
+  const duration = buildUserActionCohortQuery(durationMetric, conversionMetric, undefined, undefined, "from", "to");
+  assert.match(duration, /frontend\.name == "Astroshop"/);
+  assert.match(duration, /actionDuration > 10000000000/);
+  assert.match(duration, /affectedConverted=countIf\(actionDuration > 10000000000 and converted > 0\)/);
+  assert.match(duration, /baselineSessions=countIf\(actionDuration <= 10000000000\)/);
+  assert.match(duration, /instance=takeAny\(dt\.rum\.instance\.id\)/);
+  assert.match(duration, /affectedInstances=countDistinctExact/);
 });

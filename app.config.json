@@ -3,7 +3,7 @@
   "environmentUrl": "https://guu84124.apps.dynatrace.com",
   "app": {
     "name": "NavigatorIQ Launcher",
-    "version": "0.4.164",
+    "version": "0.4.218",
     "icon": "icon.svg",
     "description": "Persona-driven operational intelligence for Dynatrace (community app)",
     "id": "my.navigator.iq.app",
@@ -15,6 +15,7 @@
     "scopes": [
       { "name": "storage:logs:read", "comment": "read log data" },
       { "name": "storage:buckets:read", "comment": "read storage buckets" },
+      { "name": "storage:filter-segments:read", "comment": "select Dynatrace segments" },
       { "name": "storage:metrics:read", "comment": "read host and service metrics" },
       { "name": "storage:entities:read", "comment": "read entity data" },
       { "name": "storage:smartscape:read", "comment": "read smartscape nodes (K8S entities)" },

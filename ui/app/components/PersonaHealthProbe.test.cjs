@@ -40,7 +40,7 @@ test("persona health waits for its own metrics, matches its assessment, and surf
     { label: "Errors", type: "dql", dqlQuery: "fetch logs", warningThreshold: 3, criticalThreshold: 7 },
   ];
   const statuses = [];
-  const props = { id: "developer", behavior: "developer", generation: "one", metrics, thresholds: {}, current: {}, previous: {}, timeframe: { label: "test" }, from: "now()-2h", to: "now()", interval: "5m", seed: 0, report: (_id, _generation, status) => statuses.push(status) };
+  const props = { id: "developer", behavior: "developer", generation: "one", metrics, unavailable: [], fallbackAvailable: true, thresholds: {}, current: {}, previous: {}, timeframe: { label: "test" }, from: "now()-2h", to: "now()", interval: "5m", seed: 0, report: (_id, _generation, status) => statuses.push(status) };
   const root = createRoot(document.getElementById("root"));
   const render = async () => act(async () => root.render(React.createElement(PersonaHealthProbe, props)));
   try {
@@ -72,6 +72,10 @@ test("persona health waits for its own metrics, matches its assessment, and surf
     const fallback = intelligence.computeAssessment(digital.current, {}, "digital", {}, digital.timeframe, undefined, digital.metrics);
     assert.equal(fallback.overallHealth, "green");
     assert.deepEqual(statuses.at(-1), { state: "ready", health: fallback.overallHealth });
+    await act(async () => root.render(React.createElement(PersonaHealthProbe, { ...digital, key: "scoped", fallbackAvailable: false })));
+    assert.deepEqual(statuses.at(-1), { state: "error", message: "Application-scoped assessment data is unavailable." });
+    await act(async () => root.render(React.createElement(PersonaHealthProbe, { ...digital, key: "unsupported", unavailable: ["Business rate"] })));
+    assert.match(statuses.at(-1).message, /Business rate/);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();
@@ -101,6 +105,7 @@ test("persona picker distinguishes loading from unavailable and explains the sel
   ];
   const root = createRoot(document.getElementById("root"));
   const report = { developer: { state: "loading" }, digital: { state: "error", message: "Metrics query failed: denied" } };
+  let applied;
   try {
     await act(async () => root.render(React.createElement(PersonaPickerModal, { appVersion: "1", whatsNew: [], personas, onApply: () => {}, personaHealth: report })));
     assert.match(document.body.textContent, /Checking persona health \(1 remaining\)/);
@@ -113,6 +118,11 @@ test("persona picker distinguishes loading from unavailable and explains the sel
     assert.doesNotMatch(document.body.textContent, /Checking persona health/);
     assert.equal(document.querySelectorAll(".iq-persona-spinner").length, 0);
     assert.ok(document.querySelector('[aria-label="Health: green"]'));
+    await act(async () => root.render(React.createElement(PersonaPickerModal, {
+      appVersion: "1", whatsNew: [], personas: [personas[0]], defaultPersonaId: "developer", onApply: id => { applied = id; }, personaHealth: report,
+    })));
+    await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent.includes("Continue as Developer")).click());
+    assert.equal(applied, "developer");
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

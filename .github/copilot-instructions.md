@@ -1,0 +1,1 @@
+When a user-facing feature changes, keep the in-app Help (`ui/app/components/HelpModal.tsx`), `USER_GUIDE.md`, and `IQ_WHATS_NEW` in `ui/app/constants.ts` accurate and up to date as needed. Document actual behavior and limitations; avoid unrelated documentation changes and respect any exclusions requested by the user.

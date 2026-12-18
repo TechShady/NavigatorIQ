@@ -1,16 +1,17 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig } from "../types";
-import { PERSONAS, DEFAULT_APP_LINKS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics } from "../constants";
+import { useDql } from "@dynatrace-sdk/react-hooks";
+import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig, FtrPillId } from "../types";
+import { PERSONAS, DEFAULT_APP_LINKS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics, availablePersonas, FTR_PILLS, resolveFtrPills } from "../constants";
 import { resolveFtrLink } from "../ftrLinks";
-import { parsePersonaExport } from "../personaTransfer";
+import { clonePersonaSettings, parsePersonaExport } from "../personaTransfer";
 import { DEFAULT_HEALTH_SCORE_THRESHOLDS } from "../intelligence";
 import type { PersonaExport } from "../personaTransfer";
 import { ManageWatchpoints } from "./WatchpointViews";
 
 interface SettingsPanelProps {
   settings: SavedSettings;
-  onSave: (settings: SavedSettings) => void;
+  onSave: (settings: SavedSettings) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -41,6 +42,109 @@ const PERSONA_ACTION_STYLE: React.CSSProperties = {
   fontSize: 12,
   cursor: "pointer",
 };
+
+function ApplicationSelect({ value, onChange, mobile = false }: { value: string; onChange: (value: string) => void; mobile?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const result = useDql<Record<string, unknown>>({
+    query: mobile ? `fetch user.sessions, from:now()-7d
+| filter dt.rum.application.type == "mobile"
+| expand frontend.name
+| filter isNotNull(frontend.name)
+| summarize sessions=count(), by:{frontend.name}
+| sort frontend.name asc
+| limit 1000` : `fetch user.events, from:now()-7d
+| filter isNotNull(frontend.name)
+| summarize events=count(), by:{frontend.name}
+| sort frontend.name asc
+| limit 1000`,
+  });
+  const names = [...new Set((result.data?.records ?? []).map(record => record["frontend.name"]).filter((name): name is string => typeof name === "string" && name.length > 0))];
+  const label = mobile ? "Mobile application filter" : "Application filter";
+  const allLabel = mobile ? "All mobile applications" : "All applications";
+  const listId = mobile ? "mobile-app-options" : "digital-app-options";
+  const choices = [
+    { value: "", label: allLabel },
+    ...(value && !names.includes(value) ? [{ value, label: `${value} (not in recent results)` }] : []),
+    ...names.map(name => ({ value: name, label: name })),
+  ];
+  const matches = choices.filter(choice => !choice.value || choice.value.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const active = matches[activeIndex];
+  const close = (restoreFocus = false) => {
+    setOpen(false);
+    setSearch("");
+    if (restoreFocus) triggerRef.current?.focus();
+  };
+  useEffect(() => {
+    if (!open) return;
+    searchRef.current?.focus();
+    const handleOutside = (event: MouseEvent) => {
+      if (!wrapperRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+        setSearch("");
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [open]);
+  useEffect(() => {
+    if (open && activeIndex >= 0) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeIndex, listId]);
+  const choose = (next: string) => {
+    onChange(next);
+    close(true);
+  };
+  return <div style={{ marginBottom: 16, padding: "10px 12px", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 8, background: "rgba(69,137,255,0.06)" }}>
+    <label htmlFor={mobile ? "mobile-app-filter" : "digital-app-filter"} style={{ ...LABEL_STYLE, color: "#a9c9ff", fontWeight: 700 }}>{label}</label>
+    <div ref={wrapperRef} style={{ position: "relative", maxWidth: 350 }} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
+    }}>
+      <button id={mobile ? "mobile-app-filter" : "digital-app-filter"} ref={triggerRef} type="button" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
+        onClick={() => { if (open) close(); else { setActiveIndex(Math.max(0, choices.findIndex(choice => choice.value === value))); setOpen(true); } }}
+        onKeyDown={event => {
+          if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            setActiveIndex(Math.max(0, choices.findIndex(choice => choice.value === value)));
+            setOpen(true);
+          }
+        }}
+        style={{ ...INPUT_STYLE, background: "#1a2030", display: "flex", justifyContent: "space-between", gap: 8, textAlign: "left", cursor: "pointer", boxSizing: "border-box" }}>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{choices.find(choice => choice.value === value)?.label}</span>
+        <span aria-hidden="true">{open ? "▲" : "▼"}</span>
+      </button>
+      {open && <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, background: "#0f1422", border: "1px solid rgba(69,137,255,0.35)", borderRadius: 8, padding: 6, zIndex: 10000, boxShadow: "0 8px 32px rgba(0,0,0,0.7)" }}>
+        <input ref={searchRef} type="search" role="combobox" aria-label={`Search ${mobile ? "mobile " : ""}applications`} aria-expanded="true" aria-controls={listId} aria-autocomplete="list" aria-activedescendant={active ? `${listId}-${activeIndex}` : undefined}
+          value={search} placeholder="Search" onChange={event => {
+            const next = event.target.value;
+            setSearch(next);
+            const hasMatch = choices.some(choice => choice.value && choice.value.toLocaleLowerCase().includes(next.trim().toLocaleLowerCase()));
+            setActiveIndex(next.trim() ? (hasMatch ? 1 : -1) : 0);
+          }} onKeyDown={event => {
+            if (event.key === "Escape") { event.preventDefault(); close(true); }
+            else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              setActiveIndex(index => event.key === "ArrowDown" ? Math.min(matches.length - 1, index + 1) : Math.min(matches.length - 1, Math.max(0, index < 0 ? matches.length - 1 : index - 1)));
+            } else if (event.key === "Enter" && active) { event.preventDefault(); choose(active.value); }
+          }} style={{ ...INPUT_STYLE, background: "#1a2030", boxSizing: "border-box", marginBottom: 4 }} />
+        <div id={listId} role="listbox" aria-label={label} className="iq-application-options" style={{ maxHeight: 240, overflowY: "auto" }}>
+          {matches.map((choice, index) => <div id={`${listId}-${index}`} role="option" aria-selected={choice.value === value} key={choice.value}
+            onMouseDown={event => event.preventDefault()} onClick={() => choose(choice.value)}
+            onMouseMove={() => setActiveIndex(index)}
+            style={{ padding: "7px 10px", borderRadius: 5, background: index === activeIndex ? "rgba(69,137,255,0.2)" : "transparent", color: choice.value === value ? "#7ab4ff" : "#e8eeff", fontSize: 12, cursor: "pointer", overflowWrap: "anywhere" }}>{choice.label}</div>)}
+        </div>
+        {search.trim() && matches.length === 1 && <div role="status" style={{ fontSize: 11, padding: 6, color: "rgba(255,255,255,0.6)" }}>No applications match your search.</div>}
+      </div>}
+    </div>
+    <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 11, marginTop: 5 }}>Open the dropdown to search up to 1,000 {mobile ? "mobile applications" : "applications"} seen in the last 7 days. Save Changes to apply this personal persona setting.</div>
+    {result.isLoading && <div role="status">Loading {mobile ? "mobile " : ""}applications…</div>}
+    {result.isError && <div role="alert" style={{ color: "#F87171", fontSize: 11 }}>Could not load {mobile ? "mobile " : ""}applications: {result.error.message}</div>}
+    {result.isSuccess && names.length === 0 && <div style={{ fontSize: 11 }}>No {mobile ? "mobile " : ""}applications found in the last 7 days.</div>}
+  </div>;
+}
 
 
 const AGG_OPTIONS: { value: "avg" | "sum"; label: string }[] = [
@@ -114,11 +218,14 @@ const DQL_EXAMPLE = `fetch user.events, from:\${from}, to:\${to}
 | fieldsAdd value = if(total > 0, toDouble(conv) / toDouble(total) * 100.0, else: 0.0)
 | sort slot asc`;
 
-function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetricConfig; index: number; onChange: (i: number, m: HeatMetricConfig) => void; onRemove: (i: number) => void }) {
+function HeatMetricRow({ metric, index, onChange, onRemove, digital, mobile }: { metric: HeatMetricConfig; index: number; onChange: (i: number, m: HeatMetricConfig) => void; onRemove: (i: number) => void; digital: boolean; mobile: boolean }) {
   const mode = metric.type ?? "single";
   const setMode = (t: "single" | "ratio" | "dql") => onChange(index, { ...metric, type: t });
   const [showDqlHelp, setShowDqlHelp] = useState(false);
   const isHourly = (metric.thresholdBucketHours ?? 0) > 0;
+  const hasAovInput = metric.averageOrderValue !== undefined || !!metric.averageOrderValueCurrency?.trim();
+  const invalidAovInput = hasAovInput && (metric.averageOrderValue === undefined || !Number.isFinite(metric.averageOrderValue) || metric.averageOrderValue <= 0
+    || !/^[A-Za-z]{3}$/.test(metric.averageOrderValueCurrency?.trim() ?? ""));
   const ftrLinkPreview = resolveFtrLink(metric.drilldownLinkTemplate, "Selected app", "https://example.invalid");
   const ftrLinkError = ftrLinkPreview && "error" in ftrLinkPreview ? ftrLinkPreview.error : undefined;
 
@@ -181,6 +288,22 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
             Placeholders <code style={{ color: "rgba(255,180,80,0.7)" }}>${"{from}"}</code> <code style={{ color: "rgba(255,180,80,0.7)" }}>${"{to}"}</code> <code style={{ color: "rgba(255,180,80,0.7)" }}>${"{interval}"}</code> are substituted automatically — <code style={{ color: "rgba(255,180,80,0.7)" }}>from:</code>/<code style={{ color: "rgba(255,180,80,0.7)" }}>to:</code> are also injected on the <code style={{ color: "rgba(255,180,80,0.7)" }}>fetch</code> line if omitted.
             Output must have a <code style={{ color: "rgba(255,180,80,0.7)" }}>value</code> field per row ordered by time. If the metric doesn't appear, test in a Notebook first to confirm the query returns rows.
           </div>
+          {digital && <><div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <div style={{ flex: 1 }}>
+              <label style={LABEL_STYLE}>Application filter field</label>
+              <input aria-label="Application filter field" value={metric.appFilterField ?? ""} onChange={(e) => onChange(index, { ...metric, appFilterField: e.target.value || undefined })} placeholder="e.g. frontend.name or event.provider" style={INPUT_STYLE} />
+            </div>
+            <div style={{ flex: 1 }}>
+              <label style={LABEL_STYLE}>Application value override (optional)</label>
+              <input aria-label="Application value override" value={metric.appFilterValue ?? ""} onChange={(e) => onChange(index, { ...metric, appFilterValue: e.target.value || undefined })} placeholder="Defaults to selected app name" style={INPUT_STYLE} />
+            </div>
+          </div>
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 4 }}>
+            Single-source user.events queries default to frontend.name. An exact application filter in the query takes precedence over the optional value override; otherwise, the selected app or override is injected. Other single-source queries need a filter field.
+          </div></>}
+          {mobile && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 8 }}>
+            Mobile Experience DQL is restricted to mobile user.events or user.sessions. The selected app is matched against frontend.name; session queries expand frontend.name automatically.
+          </div>}
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
             <label style={{ ...LABEL_STYLE, marginBottom: 0, whiteSpace: "nowrap" }}>Unit suffix</label>
             <input
@@ -236,6 +359,45 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
         </>
       )}
 
+      {/conversion/i.test(metric.label) && (
+        <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 8 }}>Conversion Value Estimate</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 100px", gap: 8 }}>
+            <div>
+              <label htmlFor={`average-order-value-${index}`} style={LABEL_STYLE}>Average order value (optional)</label>
+              <input
+                id={`average-order-value-${index}`}
+                aria-label="Average order value"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={metric.averageOrderValue ?? ""}
+                onChange={(e) => onChange(index, { ...metric, averageOrderValue: e.target.value === "" ? undefined : Number(e.target.value) })}
+                placeholder="e.g. 125.00"
+                style={INPUT_STYLE}
+              />
+            </div>
+            <div>
+              <label htmlFor={`average-order-value-currency-${index}`} style={LABEL_STYLE}>Currency code</label>
+              <input
+                id={`average-order-value-currency-${index}`}
+                aria-label="Average order value currency code"
+                type="text"
+                maxLength={3}
+                value={metric.averageOrderValueCurrency ?? ""}
+                onChange={(e) => onChange(index, { ...metric, averageOrderValueCurrency: e.target.value.toUpperCase() || undefined })}
+                placeholder="USD"
+                style={INPUT_STYLE}
+              />
+            </div>
+          </div>
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 5 }}>
+            Impact estimates lost revenue only from a measured affected-vs-baseline conversion-rate gap, multiplied by affected sessions and configured AOV. It does not treat all non-converting sessions as lost orders.
+          </div>
+          {invalidAovInput && <div role="alert" style={{ fontSize: 10, color: "#F87171", marginTop: 4 }}>Enter a positive AOV and a 3-letter ISO 4217 currency code to enable value estimates.</div>}
+        </div>
+      )}
+
       {/* ── Thresholds & Next Steps Link ── */}
       <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.06)" }}>
         <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 8 }}>Thresholds & Navigation</div>
@@ -270,6 +432,9 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
               placeholder="dynatrace.distributedtracing"
               style={INPUT_STYLE}
             />
+            <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 4 }}>
+              Custom DQL rows use this app link when no FTR Link Template is set. The active timeframe is passed; the selected row value is not.
+            </div>
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -306,7 +471,7 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
           />
           <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 4 }}>
             Overrides only the FTR row&apos;s Open in Dynatrace button. Use an app-relative path and {"${row}"} for the URL-encoded row name.
-            The current tenant is used automatically. Leave blank for existing behavior; Explore App Path is unchanged.
+            The current tenant is used automatically; custom templates do not append a timeframe. Leave blank to use Explore App Path for custom DQL rows or the existing link for other metrics.
           </div>
           {ftrLinkError && <div id={`ftr-link-error-${index}`} role="alert" style={{ fontSize: 11, color: "#F87171", marginTop: 4 }}>{ftrLinkError}</div>}
         </div>
@@ -321,10 +486,10 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
                 label: metric.dimensionConfig?.label
               }
             })}
-            placeholder="e.g. dt.entity.service or frontend.name, page.name"
+            placeholder="e.g. dt.smartscape.service or frontend.name, page.name"
             style={INPUT_STYLE}
           />
-          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 4 }}>Standard metrics show a separate section for each dimension. Custom drill-down DQL keeps its own grouping.</div>
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 4 }}>Standard metrics show a separate section for each dimension. Compatible conversion queries group by the entered fields together; other custom drill-down DQL keeps its own grouping.</div>
           
           {/* Preset suggestions if available for this metric */}
           {(() => {
@@ -389,7 +554,18 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
             <label style={LABEL_STYLE}>Drill-down DQL (optional)</label>
             <textarea
               value={metric.drilldownQuery ?? ""}
-              onChange={(e) => onChange(index, { ...metric, drilldownQuery: e.target.value || undefined })}
+              onChange={(e) => {
+                const builtIn = [...DEFAULT_HEAT_METRICS.dba, ...DEFAULT_HEAT_METRICS.network]
+                  .find(item => item.label === metric.label && item.drilldownQuery === metric.drilldownQuery);
+                const changed = e.target.value !== (metric.drilldownQuery ?? "");
+                onChange(index, {
+                  ...metric,
+                  drilldownQuery: e.target.value || undefined,
+                  drilldownHistoryQuery: changed && builtIn && metric.drilldownHistoryQuery === builtIn.drilldownHistoryQuery ? undefined : metric.drilldownHistoryQuery,
+                  drilldownDimensionQuery: changed && builtIn && metric.drilldownDimensionQuery === builtIn.drilldownDimensionQuery ? undefined : metric.drilldownDimensionQuery,
+                  drilldownDimensionDisplayUnit: changed && builtIn && metric.drilldownDimensionQuery === builtIn.drilldownDimensionQuery ? undefined : metric.drilldownDimensionDisplayUnit,
+                });
+              }}
               placeholder="Return one row per group with displayName and value fields"
               rows={4}
               style={{ ...INPUT_STYLE, fontFamily: "monospace", fontSize: 11, resize: "vertical", lineHeight: 1.5 }}
@@ -409,7 +585,7 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
             </div>
             <label style={{ ...LABEL_STYLE, marginTop: 12 }}>Per-row dimension DQL (optional)</label>
             <textarea value={metric.drilldownDimensionQuery ?? ""}
-              onChange={(e) => onChange(index, { ...metric, drilldownDimensionQuery: e.target.value || undefined })}
+              onChange={(e) => onChange(index, { ...metric, drilldownDimensionQuery: e.target.value || undefined, drilldownDimensionDisplayUnit: undefined })}
               placeholder="Return country, os and value; or numerator and denominator for session rates"
               rows={4} style={{ ...INPUT_STYLE, fontFamily: "monospace", fontSize: 11, resize: "vertical", lineHeight: 1.5 }} />
             <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 4 }}>
@@ -430,8 +606,9 @@ function HeatMetricRow({ metric, index, onChange, onRemove }: { metric: HeatMetr
 
 export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("hotness");
-  const [activePersona, setActivePersona] = useState<PersonaId>(PERSONAS[0].id);
+  const [activePersona, setActivePersona] = useState<PersonaId>(() => availablePersonas(settings)[0].id);
   const [draft, setDraft] = useState<SavedSettings>(() => JSON.parse(JSON.stringify(settings)));
+  const draggedPill = useRef<FtrPillId | null>(null);
   const [hasChanges, setHasChanges] = useState(false);
   const [newPersonaIcon, setNewPersonaIcon] = useState("👤");
   const [newPersonaName, setNewPersonaName] = useState("");
@@ -441,14 +618,42 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
   const [renameId, setRenameId] = useState<PersonaId | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [transferMessage, setTransferMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const importRef = useRef<HTMLInputElement>(null);
 
   const markDirty = useCallback(() => setHasChanges(true), []);
 
   const allPersonas = useMemo<PersonaDef[]>(
-    () => [...PERSONAS.map((p) => ({ ...p, label: draft.personaLabels?.[p.id] ?? p.label })), ...(draft.customPersonas ?? [])],
-    [draft.customPersonas, draft.personaLabels]
+    () => availablePersonas(draft),
+    [draft.customPersonas, draft.personaLabels, draft.deletedBuiltInPersonas]
   );
+
+  const deletePersona = (persona: PersonaDef) => {
+    if (allPersonas.length <= 1) return;
+    const builtIn = PERSONAS.some(p => p.id === persona.id);
+    const detail = builtIn
+      ? "It can be restored later; personal settings are retained."
+      : "Its shared definition and your personal settings will be removed. Other users' personal settings are not deleted.";
+    if (!window.confirm(`Delete "${persona.label}" for all users? ${detail} Save Changes to publish.`)) return;
+    const fallback = allPersonas.find(p => p.id !== persona.id)!;
+    setDraft(prev => {
+      if (builtIn) return { ...prev, deletedBuiltInPersonas: [...(prev.deletedBuiltInPersonas ?? []), persona.id] };
+      const { [persona.id]: _shared, ...sharedPersonaSettings } = prev.sharedPersonaSettings ?? {};
+      const { [persona.id]: _personal, ...personas } = prev.personas;
+      return { ...prev, customPersonas: prev.customPersonas?.filter(p => p.id !== persona.id), sharedPersonaSettings, personas };
+    });
+    if (activePersona === persona.id) setActivePersona(fallback.id);
+    if (renameId === persona.id) setRenameId(null);
+    setTransferMessage(`Deleted "${persona.label}" from the draft. Save Changes to publish.`);
+    markDirty();
+  };
+
+  const restorePersona = (persona: PersonaDef) => {
+    setDraft(prev => ({ ...prev, deletedBuiltInPersonas: (prev.deletedBuiltInPersonas ?? []).filter(id => id !== persona.id) }));
+    setTransferMessage(`Restored "${persona.label}" in the draft. Save Changes to publish.`);
+    markDirty();
+  };
 
   const renamePersona = () => {
     const label = renameValue.trim();
@@ -471,6 +676,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
         appLinks: saved?.appLinks ?? DEFAULT_APP_LINKS[persona.id] ?? [],
         thresholds: saved?.thresholds ?? {},
         heatMetrics: resolvePersonaHeatMetrics(persona.id, saved?.heatMetrics),
+        appName: saved?.appName,
       },
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -488,10 +694,12 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
       const imported = parsePersonaExport(await file.text(), PERSONAS.map((p) => p.id));
       const id = `custom_${crypto.randomUUID()}`;
       const def = { ...imported.persona, id };
+      const sharedSettings = clonePersonaSettings(imported.settings);
+      delete sharedSettings.appName;
       setDraft((prev) => ({
         ...prev,
         customPersonas: [...(prev.customPersonas ?? []), def],
-        sharedPersonaSettings: { ...prev.sharedPersonaSettings, [id]: imported.settings },
+        sharedPersonaSettings: { ...prev.sharedPersonaSettings, [id]: sharedSettings },
         personas: { ...prev.personas, [id]: imported.settings },
       }));
       setTransferMessage(`Imported "${def.label}" as a new shared persona. Save Changes to publish it.`);
@@ -499,6 +707,43 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
     } catch (error) {
       setTransferMessage(`Import failed: ${error instanceof Error ? error.message : "Could not read the file."}`);
     }
+  };
+
+  const clonePersona = (persona: PersonaDef) => {
+    const id = `custom_${crypto.randomUUID()}`;
+    const builtIn = PERSONAS.some((p) => p.id === persona.id);
+    const basePersonaId = builtIn ? persona.id : persona.basePersonaId;
+    const defaults: PersonaSettings = {
+      appLinks: DEFAULT_APP_LINKS[persona.id] ?? [],
+      thresholds: {},
+      heatMetrics: resolvePersonaHeatMetrics(persona.id, undefined),
+    };
+    const sharedSource = draft.sharedPersonaSettings?.[persona.id];
+    const personalSource = draft.personas[persona.id];
+    const shared = clonePersonaSettings({
+      appLinks: sharedSource?.appLinks ?? defaults.appLinks,
+      thresholds: sharedSource?.thresholds ?? defaults.thresholds,
+      heatMetrics: resolvePersonaHeatMetrics(persona.id, sharedSource?.heatMetrics),
+    });
+    const personal = clonePersonaSettings({
+      appLinks: personalSource?.appLinks ?? shared.appLinks,
+      thresholds: personalSource?.thresholds ?? shared.thresholds,
+      heatMetrics: resolvePersonaHeatMetrics(persona.id, personalSource?.heatMetrics ?? shared.heatMetrics),
+      appName: personalSource?.appName,
+    });
+    const def = { ...persona, id, label: `${persona.label} (copy)`, basePersonaId };
+    setDraft((prev) => ({
+      ...prev,
+      customPersonas: [...(prev.customPersonas ?? []), def],
+      sharedPersonaSettings: { ...prev.sharedPersonaSettings, [id]: shared },
+      personas: { ...prev.personas, [id]: personal },
+    }));
+    setTransferMessage(`Cloned "${persona.label}". Rename the copy and save changes. Personal metric changes remain personal.`);
+    setActivePersona(id);
+    setActiveTab("personas");
+    setRenameId(id);
+    setRenameValue(def.label);
+    markDirty();
   };
 
   const addCustomPersona = () => {
@@ -515,19 +760,6 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
     setNewPersonaIcon("👤");
     setNewPersonaName("");
     setNewPersonaDesc("");
-    markDirty();
-  };
-
-  const removePersona = (id: string) => {
-    setDraft((prev) => {
-      const customPersonas = (prev.customPersonas ?? []).filter((p) => p.id !== id);
-      const personas = { ...prev.personas };
-      delete personas[id];
-      const sharedPersonaSettings = { ...prev.sharedPersonaSettings };
-      delete sharedPersonaSettings[id];
-      return { ...prev, customPersonas, personas, sharedPersonaSettings };
-    });
-    if (activePersona === id) setActivePersona(PERSONAS[0].id);
     markDirty();
   };
 
@@ -554,10 +786,18 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
     updatePersonaHeatMetrics(personaId, [...(draft.sharedPersonaSettings?.[personaId]?.heatMetrics ?? DEFAULT_HEAT_METRICS[personaId] ?? [])]);
   };
 
-  const handleSave = () => {
-    onSave(draft);
-    setHasChanges(false);
-    onClose();
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onSave(draft);
+      setHasChanges(false);
+      onClose();
+    } catch (error) {
+      setSaveError(`Could not save settings: ${error instanceof Error ? error.message : String(error)}. Some changes may already be saved; retry.`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const tabStyle = (tab: SettingsTab): React.CSSProperties => ({
@@ -588,29 +828,31 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
     gap: 6,
   });
 
-  const activePersonaDef = allPersonas.find((p) => p.id === activePersona) ?? PERSONAS[0];
+  const activePersonaDef = allPersonas.find((p) => p.id === activePersona) ?? allPersonas[0];
 
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 99997, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
       <PopupWindow style={{ background: "#0f1422", border: "1px solid rgba(69,137,255,0.25)", borderRadius: 14, width: "100%", maxWidth: 860, maxHeight: "90vh", display: "flex", flexDirection: "column", boxShadow: "0 24px 80px rgba(0,0,0,0.8)", overflow: "hidden" }}>
         {/* Header */}
-        <div style={{ padding: "20px 28px", borderBottom: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
+        <div data-popup-drag-handle style={{ padding: "20px 28px", borderBottom: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
           <div>
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "#fff" }}>⚙️ NavigatorIQ Launcher Settings</h2>
             <p style={{ margin: "4px 0 0", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>Customize metrics and general preferences</p>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             {hasChanges && (
-              <button onClick={handleSave} style={{ background: "linear-gradient(135deg,#4589FF 0%,#1e5de0 100%)", border: "1px solid #4589FF", borderRadius: 8, color: "#fff", fontSize: 13, fontWeight: 700, padding: "8px 20px", cursor: "pointer" }}>
-                Save Changes
+              <button onClick={() => void handleSave()} disabled={saving} style={{ background: "linear-gradient(135deg,#4589FF 0%,#1e5de0 100%)", border: "1px solid #4589FF", borderRadius: 8, color: "#fff", fontSize: 13, fontWeight: 700, padding: "8px 20px", cursor: "pointer" }}>
+                {saving ? "Saving…" : "Save Changes"}
               </button>
             )}
-            <PopupCloseButton onClick={onClose} style={{ background: "rgba(128,128,128,0.15)", border: "1px solid rgba(128,128,128,0.25)", borderRadius: 8, color: "rgba(255,255,255,0.7)", fontSize: 13, padding: "8px 16px", cursor: "pointer" }}>
+            <PopupCloseButton onClick={onClose} disabled={saving} style={{ background: "rgba(128,128,128,0.15)", border: "1px solid rgba(128,128,128,0.25)", borderRadius: 8, color: "rgba(255,255,255,0.7)", fontSize: 13, padding: "8px 16px", cursor: "pointer" }}>
               {hasChanges ? "Discard" : "Close"}
             </PopupCloseButton>
           </div>
+          {saveError && <div role="alert" style={{ color: "#F87171", fontSize: 12, padding: "8px 28px" }}>{saveError}</div>}
         </div>
 
+        <div ref={node => { if (node) node.inert = saving; }} aria-busy={saving} style={{ minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", flex: 1, overflow: "hidden" }}>
         {/* Tab bar */}
         <div style={{ padding: "12px 28px", borderBottom: "1px solid rgba(255,255,255,0.06)", display: "flex", gap: 12, flexShrink: 0, alignItems: "center" }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1 }}>
@@ -627,7 +869,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
         </div>
 
         {/* Content */}
-        <div style={{ flex: 1, overflow: "hidden", display: "flex" }}>
+        <div style={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex" }}>
           {activeTab === "hotness" && (
             <div style={{ width: 160, borderRight: "1px solid rgba(255,255,255,0.06)", padding: "12px 8px", display: "flex", flexDirection: "column", gap: 2, flexShrink: 0, overflowY: "auto" }}>
               <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", padding: "4px 10px", marginBottom: 4 }}>Persona</div>
@@ -649,7 +891,8 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                     <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: "#fff" }}>{activePersonaDef.icon} {activePersonaDef.label} — Metrics</h3>
                     <p style={{ margin: "4px 0 0", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>
                       Configured here once, these metrics drive <strong style={{ color: "rgba(255,255,255,0.7)" }}>both</strong> the heat strip (Z-score per bucket) and the assessment panel (average over the full timeframe vs. the thresholds you set below).
-                      {activePersona === "digital" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Digital also uses RUM event data as a fallback when no Grail metrics return results.</span>}
+                      {(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "digital" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Without an application filter, Digital uses RUM event data as a fallback when no Grail metrics return results.</span>}
+                      {(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "mobile" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Mobile app filters only include mobile RUM applications and scope supported metrics to mobile sessions/events.</span>}
                       {activePersona === "security" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Security also uses attack event data as a fallback when no Grail metrics return results.</span>}
                     </p>
                   </div>
@@ -659,6 +902,18 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                     <button onClick={() => addHeatMetric(activePersona)} style={{ background: "rgba(255,120,30,0.1)", border: "1px solid rgba(255,120,30,0.3)", borderRadius: 6, color: "#FF8C42", fontSize: 12, padding: "5px 12px", cursor: "pointer" }}>+ Add Metric</button>
                   </div>
                 </div>
+                {["digital", "mobile"].includes(activePersonaDef.basePersonaId ?? activePersonaDef.id) && (
+                  <ApplicationSelect key={activePersona} mobile={(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "mobile"} value={draft.personas[activePersona]?.appName ?? ""} onChange={(value) => {
+                    setDraft(prev => ({
+                      ...prev,
+                      personas: {
+                        ...prev.personas,
+                        [activePersona]: { appLinks: DEFAULT_APP_LINKS[activePersona] ?? [], thresholds: {}, ...prev.personas[activePersona], appName: value },
+                      },
+                    }));
+                    markDirty();
+                  }} />
+                )}
                 <>
                   {getPersonaHeatMetrics(activePersona).map((metric, i) => {
                     const hm = getPersonaHeatMetrics(activePersona);
@@ -694,6 +949,8 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                         <HeatMetricRow
                           metric={metric}
                           index={i}
+                          digital={(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "digital"}
+                          mobile={(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "mobile"}
                           onChange={(idx, updated) => { const next = [...hm]; next[idx] = updated; updatePersonaHeatMetrics(activePersona, next); }}
                           onRemove={(idx) => { const next = hm.filter((_, j) => j !== idx); updatePersonaHeatMetrics(activePersona, next); }}
                         />
@@ -720,7 +977,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
             {activeTab === "personas" && (
               <div>
                 <h3 style={{ margin: "0 0 6px", fontSize: 15, fontWeight: 700, color: "#fff" }}>Manage Personas</h3>
-                <p style={{ margin: "0 0 12px", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>Create, rename, export, or import personas. Changes are shared when saved; individual metric edits remain personal.</p>
+                <p style={{ margin: "0 0 12px", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>Create, clone, rename, delete, export, or import personas. Changes are shared when saved; built-in personas can be restored. At least one persona must remain. Individual metric edits remain personal.</p>
                 <input ref={importRef} type="file" accept=".json,application/json" style={{ display: "none" }} onChange={(e) => {
                   const file = e.currentTarget.files?.[0];
                   e.currentTarget.value = "";
@@ -741,13 +998,16 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                     {renameId === p.id
                       ? <><button style={PERSONA_ACTION_STYLE} disabled={!renameValue.trim()} onClick={renamePersona}>Apply</button><button style={PERSONA_ACTION_STYLE} onClick={() => setRenameId(null)}>Cancel</button></>
                       : <button style={PERSONA_ACTION_STYLE} onClick={() => { setRenameId(p.id); setRenameValue(p.label); }}>Rename</button>}
+                    <button style={PERSONA_ACTION_STYLE} onClick={() => clonePersona(p)}>Clone</button>
                     <button style={PERSONA_ACTION_STYLE} onClick={() => exportPersona(p)}>Export</button>
-                    <button
-                      onClick={() => removePersona(p.id)}
-                      style={{ background: "rgba(194,25,48,0.15)", border: "1px solid rgba(194,25,48,0.3)", color: "#ff6b7a", borderRadius: 6, padding: "5px 12px", fontSize: 12, cursor: "pointer" }}
-                    >
-                      Remove
-                    </button>
+                    <button style={PERSONA_ACTION_STYLE} aria-label={`Delete ${p.label}`} title={allPersonas.length <= 1 ? "At least one persona must remain" : "Delete for all users"} disabled={allPersonas.length <= 1} onClick={() => deletePersona(p)}>Delete</button>
+                  </div>
+                ))}
+
+                {PERSONAS.filter(p => draft.deletedBuiltInPersonas?.includes(p.id) && !allPersonas.some(visible => visible.id === p.id)).map(p => (
+                  <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 14px", marginBottom: 8, color: "rgba(255,255,255,0.55)" }}>
+                    <span style={{ flex: 1 }}>{p.icon} {draft.personaLabels?.[p.id] ?? p.label} (removed built-in)</span>
+                    <button style={PERSONA_ACTION_STYLE} aria-label={`Restore ${draft.personaLabels?.[p.id] ?? p.label}`} onClick={() => restorePersona(p)}>Restore</button>
                   </div>
                 ))}
 
@@ -803,11 +1063,41 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
             {activeTab === "general" && (
               <div>
                 <h3 style={{ margin: "0 0 20px", fontSize: 15, fontWeight: 700, color: "#fff" }}>General Settings</h3>
+                <div style={{ marginBottom: 20 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0" }}>Follow the Red pill order and visibility</div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", margin: "5px 0 8px" }}>Personal for all personas. Drag to reorder, or use the move buttons. Save Changes to apply. Available pills depend on the row.</div>
+                  {resolveFtrPills(draft.global.ftrPills).order.map((id, index, order) => {
+                    const label = FTR_PILLS.find(pill => pill.id === id)!.label;
+                    const visible = !resolveFtrPills(draft.global.ftrPills).hidden.includes(id);
+                    const move = (from: number, to: number) => {
+                      if (to < 0 || to >= order.length || from === to) return;
+                      const next = [...order];
+                      next.splice(to, 0, next.splice(from, 1)[0]);
+                      setDraft(prev => ({ ...prev, global: { ...prev.global, ftrPills: { ...resolveFtrPills(prev.global.ftrPills), order: next } } }));
+                      markDirty();
+                    };
+                    return <div key={id} draggable onDragStart={event => { draggedPill.current = id; event.dataTransfer.effectAllowed = "move"; }}
+                      onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const from = order.indexOf(draggedPill.current!); if (from >= 0) move(from, index); draggedPill.current = null; }} onDragEnd={() => { draggedPill.current = null; }}
+                      style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 0", borderBottom: "1px solid rgba(255,255,255,0.06)", color: "#e8eaf0", fontSize: 12 }}>
+                      <span aria-hidden="true" style={{ cursor: "grab", color: "rgba(255,255,255,0.45)" }}>☰</span>
+                      <span style={{ flex: 1 }}>{label}</span>
+                      <button type="button" aria-label={`Move ${label} up`} disabled={index === 0} onClick={() => move(index, index - 1)}>↑</button>
+                      <button type="button" aria-label={`Move ${label} down`} disabled={index === order.length - 1} onClick={() => move(index, index + 1)}>↓</button>
+                      <button type="button" role="switch" aria-label={`Show ${label}`} aria-checked={visible} onClick={() => {
+                        setDraft(prev => {
+                          const current = resolveFtrPills(prev.global.ftrPills);
+                          return { ...prev, global: { ...prev.global, ftrPills: { ...current, hidden: visible ? [...current.hidden, id] : current.hidden.filter(item => item !== id) } } };
+                        });
+                        markDirty();
+                      }} style={{ borderRadius: 12, padding: "3px 9px", border: "1px solid rgba(165,180,252,0.5)", color: "#fff", background: visible ? "#696bb1" : "transparent", cursor: "pointer" }}>{visible ? "On" : "Off"}</button>
+                    </div>;
+                  })}
+                </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
                   <div>
                     <label style={{ ...LABEL_STYLE, fontSize: 12, marginBottom: 6 }}>Default Persona</label>
                     <CustomSelect<PersonaId>
-                      value={draft.global?.defaultPersona ?? "developer"}
+                      value={allPersonas.some(p => p.id === draft.global?.defaultPersona) ? draft.global!.defaultPersona! : allPersonas[0].id}
                       onChange={(val) => { setDraft((prev) => ({ ...prev, global: { ...prev.global, defaultPersona: val } })); markDirty(); }}
                       options={allPersonas.map((p) => ({ value: p.id, label: `${p.icon} ${p.label}` }))}
                     />
@@ -911,7 +1201,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                 <div style={{ marginTop: 20, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", background: "rgba(165,110,255,0.05)", borderRadius: 8, border: "1px solid rgba(165,110,255,0.15)" }}>
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0" }}>✦ Dynatrace Intelligence</div>
-                    <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 3 }}>Show the Dynatrace Intelligence button for Davis CoPilot AI analysis.</div>
+                    <div style={{ fontSize: 11, color: "rgba(255,255,255,0.35)", marginTop: 3 }}>Show the Dynatrace Intelligence button for AI analysis.</div>
                   </div>
                   <button
                     onClick={() => { setDraft((prev) => ({ ...prev, global: { ...prev.global, dtIntelligenceEnabled: !(prev.global?.dtIntelligenceEnabled ?? false) } })); markDirty(); }}
@@ -932,6 +1222,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
               </div>
             )}
           </div>
+        </div>
         </div>
       </PopupWindow>
     </div>

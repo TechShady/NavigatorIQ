@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { resolveFtrLink } = require("./ftrLinks.ts");
+const { resolveExploreAppLink, resolveFtrLink } = require("./ftrLinks.ts");
 const { resolvePersonaHeatMetrics } = require("./constants.ts");
 
 test("a fresh Mobile Experience profile launches Mobile Navigation from every metric", () => {
@@ -55,6 +55,32 @@ test("templates support repeated placeholders and app routes without double enco
 test("unconfigured FTR links leave existing navigation untouched", () => {
   assert.equal(resolveFtrLink(undefined, "A", "https://example.invalid"), undefined);
   assert.equal(resolveFtrLink("   ", "A", "https://example.invalid"), undefined);
+});
+
+test("configured Explore App Paths open within the current tenant", () => {
+  assert.deepEqual(resolveExploreAppLink("dynatrace.experience.vitals", "https://guu84124.apps.dynatrace.com"), {
+    url: "https://guu84124.apps.dynatrace.com/ui/apps/dynatrace.experience.vitals",
+  });
+  assert.deepEqual(resolveExploreAppLink("dynatrace.infraops/explorer/Network?tab=overview", "https://lfa60087.apps.dynatrace.com"), {
+    url: "https://lfa60087.apps.dynatrace.com/ui/apps/dynatrace.infraops/explorer/Network?tab=overview",
+  });
+  assert.equal(resolveExploreAppLink(undefined, "https://example.apps.dynatrace.com"), undefined);
+});
+
+test("invalid Explore App Paths return explicit errors", () => {
+  for (const path of [
+    "https://example.com/app",
+    "/ui/apps/dynatrace.experience.vitals",
+    "dynatrace.experience.vitals/../other",
+    "dynatrace.experience.vitals/%2e%2e/other",
+    "dynatrace.experience.vitals\\other",
+    "dynatrace.experience.vitals/${row}",
+  ]) {
+    const result = resolveExploreAppLink(path, "https://example.apps.dynatrace.com");
+    assert.ok(result && "error" in result, path);
+  }
+  assert.match(resolveExploreAppLink("dynatrace.experience.vitals", "").error, /environment URL/);
+  assert.match(resolveExploreAppLink("dynatrace.experience.vitals", "file:///C:/test").error, /HTTP or HTTPS/);
 });
 
 test("invalid templates and missing row context return explicit diagnostics", () => {

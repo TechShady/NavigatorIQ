@@ -5,6 +5,8 @@ import { analyzeDeepDive } from "../deepDiveAnalysis";
 import type { DeepDiveAnalysis, DeepDiveSeries, LeadingIndicator } from "../deepDiveAnalysis";
 import { resolveDqlTimeframeEnd } from "../queries";
 import { fetchDeepDiveContext, fetchDeepDiveSeries } from "./DeepDiveData";
+import { useDetailQuery } from "./SegmentQueryContext";
+import type { DetailQuery } from "./DqlDrillData";
 import type { DeepDiveContext, DeepDiveTarget } from "./DeepDiveData";
 import { PopupCloseButton, PopupWindow } from "./PopupWindow";
 import { IndicatorChart, PairChart, SpikeTimeline } from "./DeepDiveCharts";
@@ -27,7 +29,7 @@ interface Props {
   metrics: HeatMetricConfig[];
   candidates: DeepDiveCandidate[];
   target?: DeepDiveTarget;
-  resolveTarget?: (candidate: DeepDiveCandidate, from: string, to: string, historyEnd: number, bucketMs: number) => Promise<DeepDiveTarget | undefined>;
+  resolveTarget?: (candidate: DeepDiveCandidate, from: string, to: string, historyEnd: number, bucketMs: number, execute?: DetailQuery) => Promise<DeepDiveTarget | undefined>;
   from: string;
   to: string;
   bucketMs: number;
@@ -77,6 +79,7 @@ function Indicators({ indicators, bucketMs }: { indicators: LeadingIndicator[]; 
 }
 
 export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, showAllBucketPatterns = false, onClose }: Props) {
+  const execute = useDetailQuery();
   const watchpointContext = useWatchpoints();
   const recordInvestigation = watchpointContext?.recordInvestigation;
   const currentPersona = watchpointContext?.persona;
@@ -128,14 +131,14 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       const endMs = Math.floor(resolveDqlTimeframeEnd(to, now) / bucketMs) * bucketMs;
       const bucketStart = Math.floor(start / bucketMs) * bucketMs + candidate.bucketIndex * bucketMs;
       const bucketEnd = bucketStart + bucketMs;
-      const resolved = target ?? (resolveTarget ? await resolveTarget(candidate, JSON.stringify(new Date(bucketStart).toISOString()), JSON.stringify(new Date(bucketEnd).toISOString()), endMs, bucketMs) : undefined);
-      const history = await fetchDeepDiveSeries(metrics, resolved, endMs, bucketMs, analysisDays ?? 30);
+      const resolved = target ?? (resolveTarget ? await resolveTarget(candidate, JSON.stringify(new Date(bucketStart).toISOString()), JSON.stringify(new Date(bucketEnd).toISOString()), endMs, bucketMs, execute) : undefined);
+      const history = await fetchDeepDiveSeries(metrics, resolved, endMs, bucketMs, analysisDays ?? 30, execute);
       const primary = history.series.findIndex(item => item.label === candidate.metric.label);
       if (primary < 0) throw new Error(`Could not load ${candidate.metric.label} history. ${history.errors.join(" ")}`);
       const currentIndex = Math.floor((bucketStart - history.startMs) / bucketMs);
       const analysis = analyzeDeepDive(history.series, primary, currentIndex, riskZ, lookback);
       if (!analysis.valid) throw new Error(`No valid ${candidate.metric.label} buckets were returned for the requested ${analysisDays ?? 30} days.`);
-      const context = await fetchDeepDiveContext(metrics, history.series, resolved, history.startMs, endMs, bucketMs, currentIndex);
+      const context = await fetchDeepDiveContext(metrics, history.series, resolved, history.startMs, endMs, bucketMs, currentIndex, execute);
       return { ...history, analysis, context, endMs, currentIndex, target: resolved, candidate };
     }
     setLoading(true);
@@ -146,7 +149,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       if (active) setError(reason instanceof Error ? reason.message : String(reason));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, metrics, mode]);
+  }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, metrics, mode, execute]);
 
   useEffect(() => {
     if (!patternsRequested) return;
@@ -159,7 +162,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       const selectedFromMs = resolveDqlTimeframeEnd(from, now);
       const selectedToMs = resolveDqlTimeframeEnd(to, now);
       const endMs = Math.floor(selectedToMs / bucketMs) * bucketMs;
-      const history = await fetchDeepDiveSeries(metrics, undefined, endMs, bucketMs, analysisDays ?? 30);
+      const history = await fetchDeepDiveSeries(metrics, undefined, endMs, bucketMs, analysisDays ?? 30, execute);
       return { ...history, key: patternsKey, endMs, selectedFromMs, selectedToMs };
     }
     runPatterns()
@@ -171,7 +174,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       })
       .finally(() => { if (active) setPatternsLoading(false); });
     return () => { active = false; };
-  }, [patternsRequested, patternsKey, metrics, from, to, bucketMs, analysisDays]);
+  }, [patternsRequested, patternsKey, metrics, from, to, bucketMs, analysisDays, execute]);
 
   const exportPdf = () => {
     const ready = mode === "patterns" ? currentPatterns && !patternsLoading : currentResult && !loading;
@@ -228,7 +231,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
   return createPortal(
     <div style={{ position: "fixed", inset: 0, zIndex: 100020, background: "rgba(0,0,0,0.65)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18 }}>
       <PopupWindow style={{ background: "#14182e", border: "1px solid rgba(69,137,255,0.35)", borderRadius: 12, color: "#e8eeff", width: 1600, maxWidth: "95vw", maxHeight: "90vh", boxSizing: "border-box", overflowY: "auto", display: "flex", flexDirection: "column", padding: 20, fontSize: 24 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+        <div data-popup-drag-handle style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
           <div><strong style={{ fontSize: 34 }}>Deep Dive</strong><div style={{ fontSize: 24, opacity: 0.6 }}>{mode === "patterns" ? "All-Bucket Patterns · persona-wide" : <>{candidate?.metric.label ?? "No spike selected"}{currentResult?.target ? ` · ${currentResult.target.label}` : " · persona-wide"}</>}</div></div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button type="button" onClick={exportPdf} disabled={mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult} title="Open a printable Deep Dive report" aria-label="Export Deep Dive as PDF" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? "not-allowed" : "pointer", opacity: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? 0.5 : 1, fontSize: 24, fontWeight: 600 }}>📄 PDF</button>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import type { HeatMetricConfig } from "../types";
 import { analyzePairLeading } from "../deepDiveAnalysis";
 import { analyzeDominant, scanDimensions } from "./DimensionScanData";
+import { useDetailQuery } from "./SegmentQueryContext";
 import type { DimensionGroup, DimensionScanResult } from "./DimensionScanData";
 
 interface Props {
@@ -57,6 +58,7 @@ function DetailedFinding({ group, riskZ, lookback, bucketMs }: { group: Dimensio
 }
 
 export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, riskZ, lookback }: Props) {
+  const execute = useDetailQuery();
   const key = JSON.stringify([metrics, endMs, bucketMs, analysisDays, riskZ, lookback]);
   const [request, setRequest] = useState<{ key: string; id: number } | null>(null);
   const [result, setResult] = useState<{ key: string; data: DimensionScanResult } | null>(null);
@@ -70,7 +72,7 @@ export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, ris
     setStatus({ key, text: "Starting dimension scan…" });
     scanDimensions(metrics, endMs, bucketMs, analysisDays, riskZ, lookback, () => active, text => {
       if (active) setStatus({ key, text });
-    }).then(data => {
+    }, execute).then(data => {
       if (active) setResult({ key, data });
     }).catch(reason => {
       if (active) setError({ key, text: reason instanceof Error ? reason.message : String(reason) });
@@ -78,7 +80,7 @@ export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, ris
       if (active) setStatus(null);
     });
     return () => { active = false; };
-  }, [request, key]);
+  }, [request, key, execute]);
   const running = status?.key === key;
   const data = result?.key === key ? result.data : null;
   return <div style={card}>

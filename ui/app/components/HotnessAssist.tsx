@@ -433,16 +433,36 @@ function MiniHotnessChart({ scores, worstIdx, worst2Idx, bestIdx, best2Idx }: { 
 
 // ─── Metric row for worst/best cards ─────────────────────────────────────
 
-function MetricRow({ m }: { m: HeatBucketMetric }) {
+export function metricBarAppearance(m: HeatBucketMetric, config?: HeatMetricConfig): { barColor: string; barW: number } {
+  const isPercentage = config?.displayUnit === "pct" || config?.displaySuffix?.trim() === "%" || /conversion/i.test(m.label);
+  const higherIsBetter = (config?.warningThreshold !== undefined && config.criticalThreshold !== undefined
+    && config.warningThreshold > config.criticalThreshold) || /conversion|apdex/i.test(m.label);
+  const thresholdsOrdered = config?.warningThreshold !== undefined && config.criticalThreshold !== undefined
+    && (higherIsBetter ? config.warningThreshold > config.criticalThreshold : config.criticalThreshold > config.warningThreshold);
+  const thresholdColor = isPercentage && thresholdsOrdered
+    ? higherIsBetter
+      ? m.value <= config.criticalThreshold! ? "#FF073A" : m.value <= config.warningThreshold! ? "#FFF04D" : "#10B981"
+      : m.value >= config.criticalThreshold! ? "#FF073A" : m.value >= config.warningThreshold! ? "#FFF04D" : "#10B981"
+    : undefined;
   const barColor = m.isTraffic
     ? "#4589FF"
-    : m.zScore <= 0 ? "#10B981"
-    : m.zScore >= 2.5 ? "#FF073A"
-    : m.zScore >= 1.5 ? "#FF3D9A"
-    : m.zScore >= 0.75 ? "#FFF04D" : "#4589FF";
-  const barW = m.zScore === 0
-    ? (m.value >= 0 && m.value <= 1 ? Math.round(m.value * 100) : 25)
-    : Math.min(100, Math.abs(m.zScore) / 3 * 100);
+    : thresholdColor ?? (isPercentage && higherIsBetter
+      ? m.value >= 80 ? "#10B981" : m.value >= 50 ? "#FFF04D" : "#FF073A"
+      : m.zScore <= 0 ? "#10B981"
+        : m.zScore >= 2.5 ? "#FF073A"
+          : m.zScore >= 1.5 ? "#FF3D9A"
+            : m.zScore >= 0.75 ? "#FFF04D" : "#4589FF");
+  const barW = isPercentage
+    ? Math.max(0, Math.min(100, m.value))
+    : m.zScore === 0
+      ? (m.value >= 0 && m.value <= 1 ? Math.round(m.value * 100) : 25)
+      : Math.min(100, Math.abs(m.zScore) / 3 * 100);
+  return { barColor, barW };
+}
+
+function MetricRow({ m, heatMetrics }: { m: HeatBucketMetric; heatMetrics?: HeatMetricConfig[] }) {
+  const config = heatMetrics?.find(metric => metric.label === m.label);
+  const { barColor, barW } = metricBarAppearance(m, config);
   return (
     <div style={{ marginBottom: 8 }}>
       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
@@ -1205,11 +1225,11 @@ ${problems && problems.count > 0 ? `<div class="sc" style="border-color:rgba(255
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
               <div style={{ background: "rgba(255,7,58,0.06)", border: "1px solid rgba(255,7,58,0.2)", borderRadius: 10, padding: "12px 14px" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#FF073A", marginBottom: 10 }}>▲ Worst #1 — Bucket {analysis.worstIdx + 1} (Z={analysis.worstZ.toFixed(2)})</div>
-                {analysis.worstMetrics.map((m, i) => <MetricRow key={i} m={m} />)}
+                {analysis.worstMetrics.map((m, i) => <MetricRow key={i} m={m} heatMetrics={heatMetrics} />)}
               </div>
               <div style={{ background: "rgba(16,185,129,0.06)", border: "1px solid rgba(16,185,129,0.2)", borderRadius: 10, padding: "12px 14px" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#10B981", marginBottom: 10 }}>▽ Best #1 — Bucket {analysis.bestIdx + 1} (Z={analysis.bestZ.toFixed(2)})</div>
-                {analysis.bestMetrics.map((m, i) => <MetricRow key={i} m={m} />)}
+                {analysis.bestMetrics.map((m, i) => <MetricRow key={i} m={m} heatMetrics={heatMetrics} />)}
               </div>
             </div>
             <DiffTable
@@ -1226,11 +1246,11 @@ ${problems && problems.count > 0 ? `<div class="sc" style="border-color:rgba(255
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
               <div style={{ background: "rgba(255,7,58,0.06)", border: "1px solid rgba(255,7,58,0.2)", borderRadius: 10, padding: "12px 14px" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#FF073A", marginBottom: 10 }}>▲ Worst #1 — Bucket {analysis.worstIdx + 1} (Z={analysis.worstZ.toFixed(2)})</div>
-                {analysis.worstMetrics.map((m, i) => <MetricRow key={i} m={m} />)}
+                {analysis.worstMetrics.map((m, i) => <MetricRow key={i} m={m} heatMetrics={heatMetrics} />)}
               </div>
               <div style={{ background: "rgba(255,61,154,0.06)", border: "1px solid rgba(255,61,154,0.2)", borderRadius: 10, padding: "12px 14px" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#FF3D9A", marginBottom: 10 }}>▲ Worst #2 — Bucket {analysis.worst2Idx + 1} (Z={analysis.worst2Z.toFixed(2)})</div>
-                {analysis.worst2Metrics.map((m, i) => <MetricRow key={i} m={m} />)}
+                {analysis.worst2Metrics.map((m, i) => <MetricRow key={i} m={m} heatMetrics={heatMetrics} />)}
               </div>
             </div>
             <CommonTable
@@ -1248,11 +1268,11 @@ ${problems && problems.count > 0 ? `<div class="sc" style="border-color:rgba(255
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
               <div style={{ background: "rgba(16,185,129,0.06)", border: "1px solid rgba(16,185,129,0.2)", borderRadius: 10, padding: "12px 14px" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#10B981", marginBottom: 10 }}>▽ Best #1 — Bucket {analysis.bestIdx + 1} (Z={analysis.bestZ.toFixed(2)})</div>
-                {analysis.bestMetrics.map((m, i) => <MetricRow key={i} m={m} />)}
+                {analysis.bestMetrics.map((m, i) => <MetricRow key={i} m={m} heatMetrics={heatMetrics} />)}
               </div>
               <div style={{ background: "rgba(52,211,153,0.06)", border: "1px solid rgba(52,211,153,0.2)", borderRadius: 10, padding: "12px 14px" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", color: "#34D399", marginBottom: 10 }}>▽ Best #2 — Bucket {analysis.best2Idx + 1} (Z={analysis.best2Z.toFixed(2)})</div>
-                {analysis.best2Metrics.map((m, i) => <MetricRow key={i} m={m} />)}
+                {analysis.best2Metrics.map((m, i) => <MetricRow key={i} m={m} heatMetrics={heatMetrics} />)}
               </div>
             </div>
             <CommonTable

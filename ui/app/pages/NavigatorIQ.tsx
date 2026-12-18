@@ -1,15 +1,18 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
-import { useDql, useAppState, useSetAppState, useUserAppState, useSetUserAppState } from "@dynatrace-sdk/react-hooks";
+import { DqlQueryParamsProvider, useDql, useAppState, useSetAppState, useUserAppState, useSetUserAppState } from "@dynatrace-sdk/react-hooks";
 import { queryExecutionClient } from "@dynatrace-sdk/client-query";
-import type { PersonaId, TimeframeTab, SavedSettings, AssessmentItem } from "../types";
+import type { FilterSegments } from "@dynatrace-sdk/client-query";
+import { SegmentsProvider, SegmentSelector, TimeframeSelector, useSegments } from "@dynatrace/strato-components/filters";
+import type { Timeframe } from "@dynatrace/strato-components/core";
+import type { PersonaId, SavedSettings, AssessmentItem, AllQueryResults } from "../types";
+import { getTimeframeInfo, intervalMilliseconds, WARNING_DURATION_MS } from "../timeframe";
+import type { TimeframeSelection } from "../timeframe";
 import {
-  PERSONAS,
   NOOP_QUERY,
-  getTimeframeInfo,
   APP_VERSION,
   IQ_WHATS_NEW,
-  TIMEFRAME_TABS,
   resolvePersonaHeatMetrics,
+  availablePersonas,
 } from "../constants";
 import {
   serviceHealthQuery, parseServiceHealth,
@@ -27,7 +30,7 @@ import {
   digitalTimelapseQuery, parseDigitalTimelapse,
   platformTimelineQuery, parsePlatformTimeline,
   securityTimelapseQuery, parseSecurityTimelapse,
-  buildCustomHeatQuery, parseCustomHeat, buildDqlHeatQuery, parseDqlHeatResult,
+  buildCustomHeatQuery, parseCustomHeat, buildDqlHeatQuery, parseDqlHeatResult, parseMetricTimeline, scopeDigitalMetrics, scopeMobileMetrics,
 } from "../queries";
 import type { DavisProblemsResult } from "../queries";
 import { computeAssessment, computeHeat } from "../intelligence";
@@ -43,13 +46,17 @@ import { AssessmentPanel } from "../components/AssessmentPanel";
 import { ForecastModal } from "../components/ForecastModal";
 import { HelpModal } from "../components/HelpModal";
 import { AutomateModal } from "../components/AutomateModal";
+import { fetchDeepDiveSeriesRange } from "../components/DeepDiveData";
+import { SegmentQueryProvider, useDetailQuery } from "../components/SegmentQueryContext";
 import { DTIntelligenceContext, DTIntelligenceButton, useDTIntelligence, buildDTPromptNavigatorIQ } from "../components/DynatraceIntelligence";
+import { EasterEgg } from "../components/EasterEgg";
 import "./NavigatorIQ.css";
 
-const SHARED_SETTINGS_KEY = "iq-settings-v1";    // shared across all users (customPersonas only)
+const SHARED_SETTINGS_KEY = "iq-settings-v1";    // shared persona definitions and settings
 const USER_SETTINGS_KEY = "iq-user-settings-v1";  // per-user (personas + global)
 const HEALTH_HISTORY_KEY = "iq-health-v1";         // per-user health score history (all personas)
 const EMPTY_SETTINGS: SavedSettings = { personas: {}, global: {} };
+const EMPTY_RESULTS: AllQueryResults = { serviceHealth: null, logErrors: null, hostHealth: null, k8s: null, security: null, database: null, network: null, digitalExp: null, deployments: null, digitalTimelapse: null, platformTimeline: null, securityTimelapse: null };
 
 interface HealthReading { score: number; ts: number; }
 type HealthHistory = Partial<Record<string, HealthReading[]>>;
@@ -71,19 +78,42 @@ function recs(r: any): DqlRecord[] | undefined {
   return r?.data?.records;
 }
 
-const TAB_LABELS: Record<TimeframeTab, string> = {
-  "2h":    "Last 2 Hours",
-  today:   "Today",
-  yesterday: "Yesterday",
-  "7d":    "Last 7 Days",
-};
-
 export function NavigatorIQ() {
+  return <SegmentsProvider><SegmentScope /></SegmentsProvider>;
+}
+
+function SegmentScope() {
+  const { segments } = useSegments();
+  const key = JSON.stringify(segments);
+  const snapshot = useMemo<FilterSegments>(() => JSON.parse(key), [key]);
+  const [selectedPersona, setPersona] = useState<PersonaId>("developer");
+  const [timeframe, setTimeframe] = useState<TimeframeSelection>({ from: "now()-2h", to: "now()" });
+  const [pickerDismissed, setPickerDismissed] = useState(false);
+  return <DqlQueryParamsProvider filterSegments={snapshot.length ? snapshot : undefined}>
+    <SegmentQueryProvider segments={snapshot}>
+      <NavigatorIQContent key={key} segments={snapshot} selectedPersona={selectedPersona} setPersona={setPersona} timeframe={timeframe} setTimeframe={setTimeframe} pickerDismissed={pickerDismissed} dismissPicker={() => setPickerDismissed(true)} />
+    </SegmentQueryProvider>
+  </DqlQueryParamsProvider>;
+}
+
+function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, setTimeframe, pickerDismissed, dismissPicker }: {
+  segments: FilterSegments;
+  selectedPersona: PersonaId;
+  setPersona: React.Dispatch<React.SetStateAction<PersonaId>>;
+  timeframe: TimeframeSelection;
+  setTimeframe: React.Dispatch<React.SetStateAction<TimeframeSelection>>;
+  pickerDismissed: boolean;
+  dismissPicker: () => void;
+}) {
+  const executeDetail = useDetailQuery();
   // ─── Active persona & tab ───────────────────────────────────────────────
-  const [persona, setPersona] = useState<PersonaId>("developer");
-  const [tab, setTab] = useState<TimeframeTab>("2h");
-  const [visitedTabs, setVisitedTabs] = useState<Set<TimeframeTab>>(new Set(["2h"]));
   const [refreshSeed, setRefreshSeed] = useState(0);
+  const [timeframeError, setTimeframeError] = useState("");
+  const [selectorRevision, setSelectorRevision] = useState(0);
+  // A new value object tells Strato to restore its internal state after a rejected selection.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const selectorValue = useMemo(() => ({ ...timeframe }), [timeframe, selectorRevision]);
+  const [pendingRange, setPendingRange] = useState<{ kind: "selection"; value: TimeframeSelection } | { kind: "zoom"; from: string; to: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [automateOpen, setAutomateOpen] = useState(false);
@@ -97,12 +127,13 @@ export function NavigatorIQ() {
   const { execute: saveUserRaw } = useSetUserAppState();
   const { execute: saveHealthRaw } = useSetUserAppState();
   const [localSettings, setLocalSettings] = useState<SavedSettings | null>(null);
+  const [settingsSaveError, setSettingsSaveError] = useState("");
   const settings = useMemo(() => {
     if (localSettings) return localSettings;
     const shared = parseSettings(sharedState.data?.value as string | undefined);
     const user = parseSettings(userState.data?.value as string | undefined);
     // Migration: if user key is empty, pull personas+global from old shared key
-    const hasUserData = Object.keys(user.personas).length > 0 || !!user.global?.defaultPersona || !!user.global?.healthScoreThresholds;
+    const hasUserData = Object.keys(user.personas).length > 0 || !!user.global?.defaultPersona || !!user.global?.healthScoreThresholds || !!user.global?.ftrPills;
     const userPart = hasUserData ? user : { personas: shared.personas ?? {}, global: shared.global ?? {} };
     return {
       ...userPart,
@@ -110,14 +141,25 @@ export function NavigatorIQ() {
       customPersonas: shared.customPersonas,
       personaLabels: shared.personaLabels,
       sharedPersonaSettings: shared.sharedPersonaSettings,
+      deletedBuiltInPersonas: shared.deletedBuiltInPersonas,
     };
   }, [localSettings, sharedState.data?.value, userState.data?.value]);
 
-  const handleSaveSettings = useCallback((s: SavedSettings) => {
-    saveUserRaw({ key: USER_SETTINGS_KEY, body: { value: JSON.stringify({ personas: s.personas, global: s.global }) } });
-    saveSharedRaw({ key: SHARED_SETTINGS_KEY, body: { value: JSON.stringify({ customPersonas: s.customPersonas, personaLabels: s.personaLabels, sharedPersonaSettings: s.sharedPersonaSettings }) } });
+  const handleSaveSettings = useCallback(async (s: SavedSettings) => {
+    const shared = { customPersonas: s.customPersonas, personaLabels: s.personaLabels, sharedPersonaSettings: s.sharedPersonaSettings, deletedBuiltInPersonas: s.deletedBuiltInPersonas };
+    const previousShared = { customPersonas: settings.customPersonas, personaLabels: settings.personaLabels, sharedPersonaSettings: settings.sharedPersonaSettings, deletedBuiltInPersonas: settings.deletedBuiltInPersonas };
+    await saveUserRaw({ key: USER_SETTINGS_KEY, body: { value: JSON.stringify({ personas: s.personas, global: s.global }) } });
+    if (JSON.stringify(shared) !== JSON.stringify(previousShared)) {
+      await saveSharedRaw({ key: SHARED_SETTINGS_KEY, body: { value: JSON.stringify(shared) } });
+    }
     setLocalSettings(s);
-  }, [saveUserRaw, saveSharedRaw]);
+    setSettingsSaveError("");
+  }, [saveUserRaw, saveSharedRaw, settings]);
+  const allPersonas = useMemo(() => availablePersonas(settings), [settings.customPersonas, settings.personaLabels, settings.deletedBuiltInPersonas]);
+  const persona = allPersonas.some(p => p.id === selectedPersona) ? selectedPersona : allPersonas[0].id;
+  useEffect(() => {
+    if (selectedPersona !== persona) setPersona(persona);
+  }, [persona, selectedPersona]);
 
   // ─── Auto-refresh ───────────────────────────────────────────────────────
   const refreshMs = settings.global?.refreshIntervalMs ?? 0;
@@ -130,33 +172,71 @@ export function NavigatorIQ() {
   // ─── Zoom: custom time window from drag-select on heat strip ───────────
   const [zoom, setZoom] = useState<{ from: string; to: string; interval: string; label: string } | null>(null);
 
-  const handleZoomRange = useCallback((fromIso: string, toIso: string) => {
-    const durMs = new Date(toIso).getTime() - new Date(fromIso).getTime();
-    const interval = durMs <= 30 * 60000 ? "1m" : durMs <= 3 * 3600000 ? "5m" : durMs <= 12 * 3600000 ? "10m" : "1h";
+  const applyZoomRange = useCallback((fromIso: string, toIso: string) => {
+    const interval = getTimeframeInfo({ from: fromIso, to: toIso }).interval;
     const fmt = (iso: string) => {
       const d = new Date(iso);
       return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
     };
-    // DQL requires quoted ISO strings: from:"2026-09-30T10:11:00Z"
-    setZoom({ from: `"${fromIso}"`, to: `"${toIso}"`, interval, label: `${fmt(fromIso)} → ${fmt(toIso)}` });
+    setZoom({ from: fromIso, to: toIso, interval, label: `${fmt(fromIso)} → ${fmt(toIso)}` });
     setRefreshSeed((s) => s + 1);
   }, []);
+  const handleZoomRange = useCallback((fromIso: string, toIso: string) => {
+    if (Date.parse(toIso) - Date.parse(fromIso) > WARNING_DURATION_MS) {
+      setPendingRange({ kind: "zoom", from: fromIso, to: toIso });
+      return;
+    }
+    applyZoomRange(fromIso, toIso);
+  }, [applyZoomRange]);
 
   // ─── Timeframe info for current & previous period ───────────────────────
-  const tf = useMemo(() => getTimeframeInfo(tab), [tab]);
-  const isTabLoaded = visitedTabs.has(tab);
+  // Re-resolve relative ranges on refresh.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const baseTf = useMemo(() => getTimeframeInfo(timeframe), [timeframe, refreshSeed]);
+  const tf = useMemo(() => zoom ? getTimeframeInfo({ from: zoom.from, to: zoom.to }) : baseTf, [baseTf, zoom]);
+  const isTabLoaded = true;
 
-  // Clear zoom when user changes the tab
-  const handleSetTab = useCallback((t: typeof tab) => { setTab(t); setZoom(null); }, []);
+  const handleTimeframeChange = (value: Timeframe | null) => {
+    if (!value?.from || !value.to) {
+      setTimeframeError("Select both a start and an end for the timeframe.");
+      setSelectorRevision(revision => revision + 1);
+      return;
+    }
+    let duration = Date.parse(value.to.absoluteDate) - Date.parse(value.from.absoluteDate);
+    const next = { from: value.from.value, to: value.to.value };
+    try {
+      if (!Number.isFinite(duration) || duration <= 0) throw new Error("Select a valid timeframe with an end after its start.");
+      const resolved = getTimeframeInfo(next);
+      duration = Math.max(duration, Date.parse(resolved.to.slice(1, -1)) - Date.parse(resolved.from.slice(1, -1)));
+    } catch (error) {
+      setTimeframeError(error instanceof Error ? error.message : "Invalid timeframe.");
+      setSelectorRevision(revision => revision + 1);
+      return;
+    }
+    if (duration > WARNING_DURATION_MS) {
+      setSelectorRevision(revision => revision + 1);
+      setPendingRange({ kind: "selection", value: next });
+      return;
+    }
+    setTimeframeError("");
+    setTimeframe(next);
+    setZoom(null);
+  };
 
   // Effective timeframe: zoom overrides tab when active
-  const effectiveFrom = zoom?.from ?? tf.from;
-  const effectiveTo = zoom?.to ?? tf.to;
+  const effectiveFrom = tf.from;
+  const effectiveTo = tf.to;
   const effectiveInterval = zoom?.interval ?? tf.interval;
 
   const personaSettings = settings.personas[persona];
   const personaBehavior = settings.customPersonas?.find((p) => p.id === persona)?.basePersonaId ?? persona;
-  const heatMetrics = useMemo(() => resolvePersonaHeatMetrics(persona, personaSettings?.heatMetrics), [persona, personaSettings?.heatMetrics]);
+  const appName = ["digital", "mobile"].includes(personaBehavior) ? personaSettings?.appName ?? "" : "";
+  const configuredMetrics = useMemo(() => resolvePersonaHeatMetrics(persona, personaSettings?.heatMetrics), [persona, personaSettings?.heatMetrics]);
+  const scope = useMemo(
+    () => personaBehavior === "mobile" ? scopeMobileMetrics(configuredMetrics, appName) : scopeDigitalMetrics(configuredMetrics, appName),
+    [configuredMetrics, appName, personaBehavior]
+  );
+  const heatMetrics = scope.metrics;
   const dqlMetrics = useMemo(() => heatMetrics.filter((m) => m.type === "dql" || Boolean(m.dqlQuery?.trim())), [JSON.stringify(heatMetrics)]); // eslint-disable-line react-hooks/exhaustive-deps
   const customHeatQ = useMemo(
     () => (isTabLoaded && heatMetrics.length > 0)
@@ -193,12 +273,6 @@ export function NavigatorIQ() {
     .flatMap((result, i) => dqlMetrics[i] && result.isError
       ? [{ label: dqlMetrics[i].label, message: result.error.message }]
       : []);
-
-  const handleTabChange = (newTab: TimeframeTab) => {
-    setTab(newTab);
-    setZoom(null);
-    setVisitedTabs((prev) => new Set([...prev, newTab]));
-  };
 
   // ─── Query strings: only run real queries for visited tabs ──────────────
   const seed = refreshSeed;
@@ -334,17 +408,21 @@ export function NavigatorIQ() {
         dqlMetrics[9] ? parseDqlHeatResult(recs(dql9R), dqlMetrics[9]) : null,
       ].filter(Boolean) as CustomHeatMetric[];
       const customMetrics = [...standardMetrics, ...dqlResults];
-      return computeAssessment(curResults, prevResults, personaBehavior, personaThresholds ?? {}, tf, customMetrics.length > 0 ? customMetrics : undefined, heatMetrics, settings.global?.healthScoreThresholds);
+      return computeAssessment(appName ? EMPTY_RESULTS : curResults, appName ? EMPTY_RESULTS : prevResults, personaBehavior, personaThresholds ?? {}, tf, customMetrics.length > 0 ? customMetrics : undefined, heatMetrics, settings.global?.healthScoreThresholds);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [curResults, prevResults, personaBehavior, personaThresholds, tf, customHeatR.data, dql0R.data, dql1R.data, dql2R.data, dql3R.data, dql4R.data, dql5R.data, dql6R.data, dql7R.data, dql8R.data, dql9R.data, dqlMetrics, heatMetrics, settings.global?.healthScoreThresholds]
+    [curResults, prevResults, personaBehavior, personaThresholds, tf, customHeatR.data, dql0R.data, dql1R.data, dql2R.data, dql3R.data, dql4R.data, dql5R.data, dql6R.data, dql7R.data, dql8R.data, dql9R.data, dqlMetrics, heatMetrics, settings.global?.healthScoreThresholds, appName]
   );
   const isDeveloperPartial = personaBehavior === "developer" && isLoading && assessment.dataAvailable && assessment.heatScores.length > 1;
 
   // ─── Sparkline enrichment — attach per-metric timeline to each item ────
   const assessmentWithSparklines = useMemo(() => {
-    const sparklineFor = (title: string): number[] => {
-      const t = title.toLowerCase();
+    const sparklineFor = (item: AssessmentItem): number[] => {
+      if (appName) return assessment.bucketDetails.flatMap(bucket => {
+        const value = bucket.metrics.find(metric => metric.label === item.metricLabel)?.value;
+        return value === undefined ? [] : [value];
+      });
+      const t = item.title.toLowerCase();
       if (t.includes("response") || t.includes("latency")) return curResults.serviceHealth?.rtTimeline ?? [];
       if (t.includes("cpu")) return curResults.hostHealth?.cpuTimeline ?? [];
       if (t.includes("lcp") || t.includes("experience")) return curResults.digitalTimelapse?.lcpTimeline ?? curResults.digitalExp?.lcpTimeline ?? [];
@@ -358,32 +436,33 @@ export function NavigatorIQ() {
     };
     const enrich = (items: import("../types").AssessmentItem[]) =>
       items.map((item) => {
-        const sl = sparklineFor(item.title);
+        const sl = sparklineFor(item);
         return sl.length >= 2 ? { ...item, sparkline: sl } : item;
       });
     return { ...assessment, redItems: enrich(assessment.redItems), yellowItems: enrich(assessment.yellowItems), greenItems: enrich(assessment.greenItems) };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [assessment, curResults]);
+  }, [assessment, curResults, appName]);
 
   // ─── Health score history ───────────────────────────────────────────────
   const healthHistory: HealthHistory = useMemo(() => {
     try { return JSON.parse(healthHistoryState.data?.value as string ?? "{}"); } catch { return {}; }
   }, [healthHistoryState.data?.value]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const healthHistoryKey = appName ? JSON.stringify([persona, appName]) : persona;
   const personaHealthReadings: HealthReading[] = useMemo(
-    () => (healthHistory[persona] ?? []).slice(-14),
-    [healthHistory, persona]
+    () => segments.length ? [] : (healthHistory[healthHistoryKey] ?? []).slice(-14),
+    [healthHistory, healthHistoryKey, segments]
   );
 
   useEffect(() => {
-    if (!assessment.dataAvailable || isDeveloperPartial) return;
+    if (segments.length || !assessment.dataAvailable || isDeveloperPartial) return;
     const now = Date.now();
-    const prev = healthHistory[persona] ?? [];
+    const prev = healthHistory[healthHistoryKey] ?? [];
     // Only record once per 15 min to avoid spam on auto-refresh
     if (prev.length > 0 && now - prev[prev.length - 1].ts < 15 * 60 * 1000) return;
-    const next: HealthHistory = { ...healthHistory, [persona]: [...prev, { score: assessment.healthScore, ts: now }].slice(-14) };
+    const next: HealthHistory = { ...healthHistory, [healthHistoryKey]: [...prev, { score: assessment.healthScore, ts: now }].slice(-14) };
     saveHealthRaw({ key: HEALTH_HISTORY_KEY, body: { value: JSON.stringify(next) } });
-  }, [assessment.dataAvailable, assessment.healthScore, persona, isDeveloperPartial]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [assessment.dataAvailable, assessment.healthScore, healthHistoryKey, isDeveloperPartial]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Forecast helpers ───────────────────────────────────────────────────
   const [forecastSparkline, setForecastSparkline] = useState<number[]>([]);
@@ -395,9 +474,10 @@ export function NavigatorIQ() {
   const [forecastRequeryType, setForecastRequeryType] = useState<
     "svcRt" | "svcErr" | "cpu" | "lcp" | "db" | "log" | "dxErr" | "dxDur" | "dxTtfb" | "dxFcp"
   >("svcRt");
+  const [forecastMetric, setForecastMetric] = useState<(typeof heatMetrics)[number] | null>(null);
 
   const handleUpdateThreshold = useCallback((label: string, warn: number | undefined, crit: number | undefined) => {
-    const updated = heatMetrics.map((m) =>
+    const updated = configuredMetrics.map((m) =>
       m.label === label ? { ...m, warningThreshold: warn, criticalThreshold: crit } : m
     );
     const nextSettings: SavedSettings = {
@@ -410,10 +490,28 @@ export function NavigatorIQ() {
         },
       },
     };
-    handleSaveSettings(nextSettings);
-  }, [heatMetrics, settings, persona, handleSaveSettings]);
+    void handleSaveSettings(nextSettings).catch((error: unknown) => setSettingsSaveError(`Could not save threshold: ${error instanceof Error ? error.message : String(error)}`));
+  }, [configuredMetrics, settings, persona, handleSaveSettings]);
 
   const handleForecast = useCallback((item: AssessmentItem) => {
+    if (appName) {
+      const metric = heatMetrics.find(value => value.label === item.metricLabel);
+      if (!metric) return;
+      const timeline = assessment.bucketDetails.flatMap(bucket => {
+        const value = bucket.metrics.find(entry => entry.label === metric.label)?.value;
+        return value === undefined ? [] : [value];
+      });
+      setForecastMetric(metric);
+      setForecastSparkline(timeline);
+      setForecastLabel(`${metric.label} — ${appName}`);
+      setForecastColor(({ red: "#EF4444", yellow: "#F59E0B", green: "#10B981" })[item.severity]);
+      const endMs = Date.parse(effectiveTo.slice(1, -1));
+      setForecastToMs(endMs);
+      setForecastFromMs(endMs - timeline.length * intervalMilliseconds(effectiveInterval));
+      setForecastItem(item);
+      return;
+    }
+    setForecastMetric(null);
     const t = item.title.toLowerCase();
     type RequeryType = "svcRt" | "svcErr" | "cpu" | "lcp" | "db" | "log" | "dxErr" | "dxDur" | "dxTtfb" | "dxFcp";
     let requeryType: RequeryType = "svcRt";
@@ -434,18 +532,26 @@ export function NavigatorIQ() {
       return [];
     })();
     const colors = { red: "#EF4444", yellow: "#F59E0B", green: "#10B981" };
-    const nowMs = Date.now();
-    const durationMs: Record<TimeframeTab, number> = { "2h": 2 * 3600000, today: Date.now() % 86400000, yesterday: 86400000, "7d": 7 * 86400000 };
     setForecastSparkline(sparkline);
     setForecastLabel(item.title);
     setForecastColor(colors[item.severity]);
-    setForecastToMs(nowMs);
-    setForecastFromMs(nowMs - (durationMs[tab] ?? 3600000));
+    setForecastToMs(Date.parse(effectiveTo.slice(1, -1)));
+    setForecastFromMs(Date.parse(effectiveFrom.slice(1, -1)));
     setForecastItem(item);
     setForecastRequeryType(requeryType);
-  }, [curResults, tab]);
+  }, [curResults, appName, heatMetrics, assessment.bucketDetails, effectiveInterval, effectiveFrom, effectiveTo]);
 
-  const handleForecastRequery = useCallback(async (analyzeDays: number, _datapointMinutes: number): Promise<number[]> => {
+  const handleForecastRequery = useCallback(async (analyzeDays: number, datapointMinutes: number): Promise<number[]> => {
+    if (forecastMetric) {
+      const bucketMs = datapointMinutes * 60000;
+      const endMs = Math.floor(Date.now() / bucketMs) * bucketMs;
+      const startMs = endMs - analyzeDays * 86400000;
+      const result = await fetchDeepDiveSeriesRange([forecastMetric], undefined, startMs, endMs, bucketMs, false, 1400, undefined, false, executeDetail);
+      if (result.errors.length) throw new Error(result.errors.join("; "));
+      const values = result.series[0]?.values;
+      if (!values || values.some(value => value === null)) throw new Error("Complete application-scoped metric history is unavailable.");
+      return parseMetricTimeline(values.filter((value): value is number => value !== null), forecastMetric.displayUnit);
+    }
     const from = `now()-${analyzeDays}d`;
     const to = "now()";
     const isDx = forecastRequeryType.startsWith("dx");
@@ -455,7 +561,7 @@ export function NavigatorIQ() {
       : isDx ? digitalTimelapseQuery(from, to)
       : serviceHealthQuery(from, to);
     try {
-      const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 60000 } });
+      const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 60000, ...(segments.length ? { filterSegments: segments } : {}) } });
       const records = (res.result as any)?.records ?? [];
       if (forecastRequeryType === "log") return parseLogErrors(records)?.logTimeline ?? [];
       if (isDx) {
@@ -469,41 +575,53 @@ export function NavigatorIQ() {
       const parsed = parseServiceHealth(records);
       if (forecastRequeryType === "svcErr") return parsed?.errorTimeline ?? [];
       return parsed?.rtTimeline ?? [];
-    } catch {
+    } catch (error) {
+      if (segments.length) throw error;
       return forecastSparkline;
     }
-  }, [forecastRequeryType, forecastSparkline]);
+  }, [forecastRequeryType, forecastSparkline, forecastMetric, segments, executeDetail]);
 
   // ─── Hotness historical query (for Forecast panel "Analyze" slider) ────
   const getHotnessHistory = useCallback(async (days: number): Promise<number[]> => {
+    if (appName) {
+      const bucketMs = 3600000;
+      const endMs = Math.floor(Date.now() / bucketMs) * bucketMs;
+      const result = await fetchDeepDiveSeriesRange(heatMetrics, undefined, endMs - days * 86400000, endMs, bucketMs, false, 1400, undefined, false, executeDetail);
+      if (result.errors.length) throw new Error(result.errors.join("; "));
+      if (result.series.length !== heatMetrics.length || result.series.some(series => series.values.some(value => value === null))) {
+        throw new Error("Complete application-scoped history is unavailable.");
+      }
+      const timelines = result.series.map((series, index) => parseMetricTimeline(series.values.filter((value): value is number => value !== null), heatMetrics[index].displayUnit));
+      const inverted = heatMetrics.map(metric => metric.warningThreshold !== undefined && metric.criticalThreshold !== undefined && metric.warningThreshold > metric.criticalThreshold);
+      return computeHeat(timelines.map((timeline, index) => inverted[index] ? timeline.map(value => -value) : timeline),
+        (index, bucketIndex) => !inverted[index] || heatMetrics[index].warningThreshold === undefined || timelines[index][bucketIndex] <= heatMetrics[index].warningThreshold!);
+    }
     if (heatMetrics.length === 0) return assessment.heatScores;
     const from = `now()-${days}d`;
     const to = "now()";
     const q = buildCustomHeatQuery(heatMetrics, from, to, "1h");
     try {
-      const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 60000 } });
+      const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 60000, ...(segments.length ? { filterSegments: segments } : {}) } });
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const records = (res.result as any)?.records ?? [];
       const metrics = parseCustomHeat(records, heatMetrics);
       const timelines = metrics.filter((m) => m.timeline.length > 1).map((m) => m.timeline);
       if (timelines.length === 0) return assessment.heatScores;
       return computeHeat(timelines);
-    } catch {
+    } catch (error) {
+      if (segments.length) throw error;
       return assessment.heatScores;
     }
-  }, [heatMetrics, assessment.heatScores]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [heatMetrics, assessment.heatScores, appName, segments, executeDetail]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Persona picker ─────────────────────────────────────────────────────
   const handlePersonaApply = useCallback((p: PersonaId) => {
     setPersona(p);
-  }, []);
+    dismissPicker();
+  }, [setPersona, dismissPicker]);
 
   // ─── Render ─────────────────────────────────────────────────────────────
-  const allPersonas = useMemo(
-    () => [...PERSONAS.map((p) => ({ ...p, label: settings.personaLabels?.[p.id] ?? p.label })), ...(settings.customPersonas ?? [])],
-    [settings.customPersonas, settings.personaLabels]
-  );
-  const activePersonaDef = allPersonas.find((p) => p.id === persona) ?? PERSONAS[0];
+  const activePersonaDef = allPersonas.find((p) => p.id === persona) ?? allPersonas[0];
   const probeGeneration = JSON.stringify([persona, effectiveFrom, effectiveTo, effectiveInterval, refreshSeed, settings.personas, settings.customPersonas, settings.global?.healthScoreThresholds]);
   const [probeResults, setProbeResults] = useState<Record<string, { generation: string; status: PersonaHealthStatus }>>({});
   const reportProbe = useCallback((id: PersonaId, generation: string, status: PersonaHealthStatus) => {
@@ -517,14 +635,19 @@ export function NavigatorIQ() {
   }, []);
   const probePersonas = useMemo(() => allPersonas.map((p) => {
     const behavior = p.basePersonaId ?? p.id;
+    const ownApp = ["digital", "mobile"].includes(behavior) ? settings.personas[p.id]?.appName ?? "" : "";
+    const metrics = resolvePersonaHeatMetrics(p.id, settings.personas[p.id]?.heatMetrics);
+    const ownScope = behavior === "mobile" ? scopeMobileMetrics(metrics, ownApp) : scopeDigitalMetrics(metrics, ownApp);
     return {
       id: p.id,
       behavior,
-      metrics: resolvePersonaHeatMetrics(p.id, settings.personas[p.id]?.heatMetrics),
+      metrics: ownScope.metrics,
+      unavailable: ownScope.unavailable,
+      fallbackAvailable: behavior === "digital" ? !ownApp : behavior !== "mobile",
       thresholds: settings.personas[p.id]?.thresholds ?? settings.personas[behavior]?.thresholds ?? {},
     };
-  }), [allPersonas, settings.personas]);
-  const activeMetricError = customHeatR.isError || dqlErrors.length > 0;
+  }), [allPersonas, settings.personas, appName]);
+  const activeMetricError = customHeatR.isError || dqlErrors.length > 0 || scope.unavailable.length > 0;
   const activeStatus: PersonaHealthStatus = isLoading
     ? { state: "loading" }
     : activeMetricError
@@ -540,10 +663,10 @@ export function NavigatorIQ() {
   const dtIntelligenceEnabled = settings.global?.dtIntelligenceEnabled ?? false;
   const buildDTPrompt = useCallback(() => buildDTPromptNavigatorIQ({
     assessment: assessmentWithSparklines,
-    curResults,
-    persona: activePersonaDef.label,
-    tabLabel: TAB_LABELS[tab],
-  }), [assessmentWithSparklines, curResults, activePersonaDef, tab]);
+    curResults: appName ? EMPTY_RESULTS : curResults,
+    persona: `${activePersonaDef.label}${appName ? ` — ${appName}` : ""}`,
+    tabLabel: tf.label,
+  }), [assessmentWithSparklines, curResults, activePersonaDef, tf.label, appName]);
 
   const headerStyle: React.CSSProperties = {
     background: "linear-gradient(135deg,rgba(9,12,22,0.98) 0%,rgba(12,16,28,0.98) 100%)",
@@ -559,9 +682,32 @@ export function NavigatorIQ() {
   };
 
   return (
-    <DTIntelligenceContext.Provider value={{ open: dtOpen, close: () => setDtOpen(false), activeTab: 0 }}>
+    <DTIntelligenceContext.Provider value={{ open: dtOpen, close: () => setDtOpen(false), activeTab: 0, enabled: dtIntelligenceEnabled }}>
     <WatchpointProvider persona={persona} refreshSeed={refreshSeed}>
+    <EasterEgg />
     <div className="iq-page">
+      {pendingRange && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 110000, background: "rgba(0,0,0,0.75)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18 }}
+          onKeyDown={event => { if (event.key === "Escape") setPendingRange(null); }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="timeframe-warning-title" style={{ background: "#111827", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 12, padding: 24, maxWidth: 450, color: "#fff", boxShadow: "0 16px 64px rgba(0,0,0,0.7)" }}>
+            <h2 id="timeframe-warning-title" style={{ margin: "0 0 12px", fontSize: 18 }}>Confirm longer timeframe</h2>
+            <p style={{ color: "rgba(255,255,255,0.8)", lineHeight: 1.5 }}>Timeframes longer than 7 days can increase data consumption and costs. Run queries for this timeframe?</p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 20 }}>
+              <button autoFocus onClick={() => setPendingRange(null)}>Cancel</button>
+              <button onClick={() => {
+                if (pendingRange.kind === "selection") {
+                  setTimeframeError("");
+                  setTimeframe(pendingRange.value);
+                  setZoom(null);
+                } else {
+                  applyZoomRange(pendingRange.from, pendingRange.to);
+                }
+                setPendingRange(null);
+              }}>Run queries</button>
+            </div>
+          </div>
+        </div>
+      )}
       {!isLoading && probePersonas.filter((p) => p.id !== persona).map((p) => (
         <PersonaHealthProbe key={`${p.id}:${probeGeneration}`} {...p} generation={probeGeneration} current={curResults} previous={prevResults} timeframe={tf} from={effectiveFrom} to={effectiveTo} interval={effectiveInterval} seed={refreshSeed} healthScoreThresholds={settings.global?.healthScoreThresholds} report={reportProbe} />
       ))}
@@ -569,9 +715,11 @@ export function NavigatorIQ() {
         appVersion={APP_VERSION}
         whatsNew={IQ_WHATS_NEW}
         personas={allPersonas}
-        defaultPersonaId={(settings.global?.defaultPersona) ?? "developer"}
+        settingsReady={!sharedState.isLoading && !userState.isLoading}
+        defaultPersonaId={allPersonas.some(p => p.id === settings.global?.defaultPersona) ? settings.global?.defaultPersona : allPersonas[0].id}
         onApply={handlePersonaApply}
         personaHealth={personaHealthMap}
+        skipInitialWelcome={pickerDismissed}
       />
 
       {/* ── Header ── */}
@@ -588,17 +736,12 @@ export function NavigatorIQ() {
         {/* Divider */}
         <div style={{ width: 1, height: 24, background: "rgba(255,255,255,0.12)", flexShrink: 0 }} />
 
-        {/* Timeframe tabs */}
-        <div style={{ display: "flex", gap: 4, flex: 1 }}>
-          {TIMEFRAME_TABS.map((t) => (
-            <button
-              key={t}
-              onClick={() => handleTabChange(t)}
-              className={`iq-tab${tab === t ? " iq-tab--active" : ""}`}
-            >
-              {TAB_LABELS[t]}
-            </button>
-          ))}
+        {/* Timeframe selector */}
+        <div style={{ minWidth: 280 }}>
+          <TimeframeSelector value={selectorValue} onChange={handleTimeframeChange} />
+        </div>
+        <div style={{ flex: 1, minWidth: 140 }}>
+          <SegmentSelector variant="compact" />
         </div>
 
         {/* Right controls */}
@@ -613,10 +756,11 @@ export function NavigatorIQ() {
           >
             ⟳
           </button>
-          <CopyReportButton assessment={assessmentWithSparklines} persona={activePersonaDef.label} tabLabel={TAB_LABELS[tab]} />
+          <CopyReportButton assessment={assessmentWithSparklines} persona={`${activePersonaDef.label}${appName ? ` — ${appName}` : ""}`} tabLabel={tf.label} />
           <button
             onClick={() => setAutomateOpen(true)}
-            title="Create an automated weekly report workflow for this persona"
+            disabled={segments.length > 0}
+            title={segments.length ? "Automated workflows do not support the selected segment. Clear it to create a workflow." : "Create an automated weekly report workflow for this persona"}
             style={{ background: "#4589FF", border: "1px solid rgba(69,137,255,0.8)", borderRadius: 6, color: "#fff", fontSize: 12, fontWeight: 700, padding: "5px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, lineHeight: 1 }}
           >
             <AutomateIcon />
@@ -639,6 +783,10 @@ export function NavigatorIQ() {
         </div>
       </div>
 
+      {segments.length > 0 && <div role="status" style={{ padding: "5px 16px", color: "#b9d1ff", background: "rgba(69,137,255,0.12)", fontSize: 11 }}>
+        Segment filters apply to queries. Data types not included in a segment may return no results. Saved health history and automated workflows are unavailable while segments are selected. Watchpoint rules use the current selection.
+      </div>}
+
       {/* ── Zoom banner ── */}
       {zoom && (
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 16px", background: "rgba(69,137,255,0.1)", borderBottom: "1px solid rgba(69,137,255,0.3)" }}>
@@ -658,7 +806,12 @@ export function NavigatorIQ() {
       <div className="iq-content">
         <div className="iq-main">
           {dtIntelligenceEnabled && <DTIWrapper buildPrompt={buildDTPrompt} />}
-          <WatchpointsOverview />
+          <WatchpointsOverview appName={appName} />
+          {settingsSaveError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>{settingsSaveError}</div>}
+          {timeframeError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>{timeframeError}</div>}
+          {appName && <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 12, marginBottom: 10 }}>Application: {appName}. Problem and deployment overlays are environment-wide; saved watchpoints show their own application filters.</div>}
+          {scope.unavailable.length > 0 && <div role="alert" style={{ color: "#FBBF24", marginBottom: 12, fontSize: 12 }}>Unavailable for this application: {scope.unavailable.join(", ")}. Configure an application filter for each custom metric in Settings.</div>}
+          {appName && customHeatR.isError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>Application-scoped metric query failed: {customHeatR.error.message}</div>}
           {dqlErrors.length > 0 && (
             <div role="alert" style={{ padding: "12px 14px", marginBottom: 16, background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.35)", borderRadius: 8, color: "#F87171", fontSize: 12 }}>
               <strong>Metric query failed. The assessment may be incomplete.</strong>
@@ -666,7 +819,7 @@ export function NavigatorIQ() {
             </div>
           )}
           {(isLoading || dqlErrors.length === 0 || assessment.heatScores.length > 0) && (
-            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={(() => { const m = effectiveInterval.match(/^(\d+)([mh])$/); return m ? parseInt(m[1]) * (m[2] === "h" ? 3600000 : 60000) : 60000; })()} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} />
+            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} />
           )}
         </div>
       </div>
@@ -674,7 +827,7 @@ export function NavigatorIQ() {
       {/* ── Modals ── */}
       {automateOpen && (
         <AutomateModal
-          persona={activePersonaDef}
+          persona={appName ? { ...activePersonaDef, label: `${activePersonaDef.label} — ${appName}` } : activePersonaDef}
           heatMetrics={heatMetrics}
           onClose={() => setAutomateOpen(false)}
         />

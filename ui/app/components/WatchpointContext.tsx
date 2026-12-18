@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useSetUserAppState, useUserAppState } from "@dynatrace-sdk/react-hooks";
 import { fetchDeepDiveSeriesRange } from "./DeepDiveData";
+import { useDetailQuery } from "./SegmentQueryContext";
 import { parseSavedWatchpoints, summarizeWatchpoint, watchpointRange } from "../watchpoints";
 import type { SavedWatchpoint, WatchpointEvaluation } from "../watchpoints";
 import type { InvestigationHistory } from "../investigateNext";
@@ -28,6 +29,7 @@ export function useWatchpoints() {
 }
 
 export function WatchpointProvider({ persona, refreshSeed, children }: { persona: string; refreshSeed: number; children: React.ReactNode }) {
+  const executeDetail = useDetailQuery();
   const saved = useUserAppState({ key: STATE_KEY });
   const refetchSaved = saved.refetch;
   const { execute } = useSetUserAppState();
@@ -102,7 +104,7 @@ export function WatchpointProvider({ persona, refreshSeed, children }: { persona
           if (endMs <= startMs || endMs - startMs < (item.lookback + 1) * item.bucketMs) {
             result = { status: "insufficient", startMs, endMs, total: 0, alarms: 0, spikes: 0, hits: 0, possibleWindows: 0, precision: null, recall: null, lift: null };
           } else {
-            const history = await fetchDeepDiveSeriesRange([item.primary, item.indicator], item.target, startMs, endMs, item.bucketMs, true);
+            const history = await fetchDeepDiveSeriesRange([item.primary, item.indicator], item.target, startMs, endMs, item.bucketMs, true, 1400, () => active, false, executeDetail);
             if (history.errors.length || history.series.length !== 2)
               throw new Error(history.errors.join("; ") || "Both metric histories are required.");
             result = summarizeWatchpoint(item, history.series[0], history.series[1], startMs, endMs);
@@ -115,7 +117,7 @@ export function WatchpointProvider({ persona, refreshSeed, children }: { persona
     }
     void run();
     return () => { active = false; };
-  }, [initialized, items, persona, refreshSeed]);
+  }, [initialized, items, persona, refreshSeed, executeDetail]);
 
   return <WatchpointContext.Provider value={{ persona, items, loading: !initialized && !error, error, evaluations, investigation, recordInvestigation, save, remove }}>{children}</WatchpointContext.Provider>;
 }

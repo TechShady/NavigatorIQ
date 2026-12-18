@@ -130,7 +130,7 @@ function StreamText({ text, baseDelay }: { text: string; baseDelay: number }) {
 }
 
 // ── MarkdownContent ───────────────────────────────────────────────────────────
-function MarkdownContent({ text, baseDelay = 100 }: { text: string; baseDelay?: number }) {
+export function MarkdownContent({ text, baseDelay = 100 }: { text: string; baseDelay?: number }) {
   const counter = { i: 0 };
   const WPD = 35;
 
@@ -310,7 +310,7 @@ export function AIAssistPanel({ data, onClose, title = "AI Insights" }: { data: 
 
   return (
     <PopupWindow className="cio-ai-panel">
-      <div className="cio-ai-header">
+      <div className="cio-ai-header" data-popup-drag-handle>
         <SparkleIcon />
         <span className="cio-ai-title">{title}</span>
         <button className="cio-ai-pdf" title="Export to PDF" onClick={() => exportPDF(data, title)}>

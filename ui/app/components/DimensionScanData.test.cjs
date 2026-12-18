@@ -47,7 +47,7 @@ test("scan caps candidates per dimension, batches history and retains missing ro
   assert.equal(group.candidates.length, 25);
   assert.equal(calls.length, 2);
   assert.match(calls[0], /limit 26/);
-  assert.match(calls[1], /by:\{dt.entity.host\}/);
+  assert.match(calls[1], /by:\{dt.smartscape.host\}/);
   assert.equal(group.candidates[0].analysis.valid, 24);
   assert.equal(group.candidates[0].analysis.longestEpisode, 3);
   assert.equal(group.candidates[1].analysis.valid, 0);

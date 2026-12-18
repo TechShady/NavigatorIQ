@@ -2,8 +2,9 @@ import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
+import { formatObservedConversionValue } from "../conversionValue";
 
-export interface DimSlice { name: string; value: number; avg?: number; unit?: string; numerator?: number; denominator?: number; }
+export interface DimSlice { name: string; value: number; avg?: number; unit?: string; numerator?: number; denominator?: number; estimatedValue?: number; estimatedValueCurrency?: string; }
 
 export interface DimensionModalProps {
   label: string;
@@ -47,6 +48,7 @@ function PieChart({ data, title, colors, pct, showValues, formatValue }: { data:
 
   const hasAvg = data.some(d => d.avg != null);
   const isRate = data.some(d => d.denominator != null);
+  const hasEstimatedValue = data.some(d => d.estimatedValue != null && d.estimatedValueCurrency);
 
   const slices = data.map((d, i) => {
     const angle = (d.value / total) * Math.PI * 2;
@@ -108,7 +110,7 @@ function PieChart({ data, title, colors, pct, showValues, formatValue }: { data:
           {slices.map((s, i) => (
             <div
               key={i}
-              title={s.slice.denominator != null ? `${s.slice.numerator} affected / ${s.slice.denominator} sessions; rate ${formatAvg(s.slice.avg ?? 0, "%")}; session share ${s.pct.toFixed(1)}%` : undefined}
+              title={s.slice.denominator != null ? `${s.slice.numerator} affected / ${s.slice.denominator} sessions; rate ${formatAvg(s.slice.avg ?? 0, "%")}; session share ${s.pct.toFixed(1)}%${s.slice.estimatedValue != null && s.slice.estimatedValueCurrency ? `; estimated value ${formatObservedConversionValue({ amount: s.slice.estimatedValue, currency: s.slice.estimatedValueCurrency })}` : ""}` : undefined}
               style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", opacity: hovered !== null && hovered !== i ? 0.35 : 1, transition: "opacity 0.12s" }}
               onMouseEnter={() => setHovered(i)}
               onMouseLeave={() => setHovered(null)}
@@ -118,11 +120,15 @@ function PieChart({ data, title, colors, pct, showValues, formatValue }: { data:
               {(s.slice.avg != null || showValues) && (
                 <span style={{ fontSize: 10, fontWeight: 700, color: "#e8eaf0", flexShrink: 0 }}>{showValues ? (formatValue ? formatValue(s.slice.value) : formatAvg(s.slice.value, s.slice.unit)) : s.slice.avg != null ? formatAvg(s.slice.avg, s.slice.unit) : null}</span>
               )}
+              {s.slice.estimatedValue != null && s.slice.estimatedValueCurrency && (
+                <span title="Estimated value of converted sessions" style={{ fontSize: 9, opacity: 0.75, flexShrink: 0, whiteSpace: "nowrap" as const }}>{formatObservedConversionValue({ amount: s.slice.estimatedValue, currency: s.slice.estimatedValueCurrency })}</span>
+              )}
               <span style={{ fontSize: 10, opacity: 0.45, fontWeight: 600, flexShrink: 0, minWidth: 30, textAlign: "right" as const }}>{s.pct.toFixed(1)}%</span>
             </div>
           ))}
         </div>
       </div>
+      {hasEstimatedValue && <div style={{ fontSize: 10, opacity: 0.55, marginTop: 6 }}>Estimated conversion value assumes one order per converted session and uses the configured AOV.</div>}
       {isRate && <div style={{ fontSize: 10, opacity: 0.55, marginTop: 10 }}>Rate = affected / total sessions. Donut size and share show total sessions, not rate.</div>}
     </div>
   );
@@ -169,10 +175,11 @@ const DEFAULT_BROWSER: DimSlice[] = [
 function exportDimensionPdf(label: string, geoData: DimSlice[], browserData: DimSlice[], strictData = false, firstTitle = "Geo (Country)", secondTitle = "Browser") {
   const w = window.open("", "_blank");
   if (!w) return;
-  const fmtRow = (d: DimSlice) => `<tr><td>${escapeHtml(d.name)}</td><td style="text-align:right">${d.value}</td>${d.denominator != null ? `<td style="text-align:right">${d.numerator}</td>` : ""}${d.avg != null ? `<td style="text-align:right">${formatAvg(d.avg, d.unit)}</td>` : ""}</tr>`;
+  const fmtRow = (d: DimSlice) => `<tr><td>${escapeHtml(d.name)}</td><td style="text-align:right">${d.value}</td>${d.denominator != null ? `<td style="text-align:right">${d.numerator}</td>` : ""}${d.avg != null ? `<td style="text-align:right">${formatAvg(d.avg, d.unit)}</td>` : ""}${d.estimatedValue != null && d.estimatedValueCurrency ? `<td style="text-align:right">${escapeHtml(formatObservedConversionValue({ amount: d.estimatedValue, currency: d.estimatedValueCurrency }))}</td>` : ""}</tr>`;
   const table = (title: string, rows: DimSlice[]) => {
     const isRate = rows.some(r => r.denominator != null);
-    return `<h2>${title}</h2><table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><thead><tr><th>Name</th><th>${isRate ? "Total sessions" : strictData ? "Value" : "Sessions"}</th>${isRate ? "<th>Affected sessions</th>" : ""}${rows.some(r => r.avg != null) ? `<th>${isRate ? "Rate" : "Avg"}</th>` : ""}</tr></thead><tbody>${rows.map(fmtRow).join("")}</tbody></table>`;
+    const hasEstimatedValue = rows.some(r => r.estimatedValue != null && r.estimatedValueCurrency);
+    return `<h2>${title}</h2><table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><thead><tr><th>Name</th><th>${isRate ? "Total sessions" : strictData ? "Value" : "Sessions"}</th>${isRate ? "<th>Affected sessions</th>" : ""}${rows.some(r => r.avg != null) ? `<th>${isRate ? "Rate" : "Avg"}</th>` : ""}${hasEstimatedValue ? "<th>Estimated conversion value</th>" : ""}</tr></thead><tbody>${rows.map(fmtRow).join("")}</tbody></table>`;
   };
   const safeLabel = escapeHtml(label);
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dimension — ${safeLabel}</title><style>body{font-family:'Segoe UI',system-ui,sans-serif;padding:24px;background:#0f1221;color:#e8eaf0}h1{margin-bottom:4px}h2{margin-top:20px}table{border-color:rgba(255,255,255,0.15)}th,td{color:#e8eaf0;background:#1a1e36}@media print{body{background:#fff;color:#111}th,td{color:#111;background:#fff}}</style></head><body><h1>🌍 Dimension Breakdown — ${safeLabel}</h1><p style="opacity:0.5;font-size:11px">Generated ${new Date().toLocaleString()}</p>${table(escapeHtml(firstTitle), geoData)}${table(escapeHtml(secondTitle), browserData)}</body></html>`;

@@ -48,7 +48,7 @@ export function DisclaimerModal() {
         @keyframes iq-disclaimer-slidein { from { opacity: 0; transform: translateY(-16px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
       `}</style>
       <PopupWindow style={{ background: "linear-gradient(160deg,#111520 0%,#0D1018 100%)", border: `1px solid ${AMBER_BORDER}`, borderTop: `3px solid ${AMBER}`, borderRadius: 12, maxWidth: 560, width: "100%", boxShadow: `0 0 60px rgba(0,0,0,0.8),0 0 30px ${AMBER_GLOW},inset 0 1px 0 rgba(245,158,11,0.08)`, animation: "iq-disclaimer-slidein 0.3s cubic-bezier(0.34,1.2,0.64,1)", overflow: "hidden" }}>
-        <div style={{ background: "linear-gradient(135deg,rgba(245,158,11,0.12) 0%,rgba(245,158,11,0.04) 100%)", borderBottom: "1px solid rgba(245,158,11,0.2)", padding: "28px 32px 24px", display: "flex", alignItems: "flex-start", gap: 16 }}>
+        <div data-popup-drag-handle style={{ background: "linear-gradient(135deg,rgba(245,158,11,0.12) 0%,rgba(245,158,11,0.04) 100%)", borderBottom: "1px solid rgba(245,158,11,0.2)", padding: "28px 32px 24px", display: "flex", alignItems: "flex-start", gap: 16 }}>
           <div style={{ flexShrink: 0, marginTop: 2 }}><WarningIcon /></div>
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase", color: AMBER, marginBottom: 6 }}>Important Notice</div>

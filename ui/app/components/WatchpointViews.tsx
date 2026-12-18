@@ -4,7 +4,7 @@ import { useWatchpoints } from "./WatchpointContext";
 const button: React.CSSProperties = { background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.4)", borderRadius: 6, color: "#a9ceff", padding: "5px 10px", cursor: "pointer", fontSize: 13 };
 const pct = (value: number | null) => value === null ? "unavailable" : `${(value * 100).toFixed(1)}%`;
 
-export function WatchpointsOverview() {
+export function WatchpointsOverview({ appName = "" }: { appName?: string }) {
   const context = useWatchpoints();
   if (!context) return null;
   const items = context.items.filter(item => item.persona === context.persona);
@@ -18,6 +18,7 @@ export function WatchpointsOverview() {
       const evaluation = context.evaluations[item.id];
       return <div key={item.id} style={{ marginTop: 10, padding: 10, background: "rgba(255,255,255,0.04)", borderRadius: 6 }}>
         <strong>{item.indicator.label} → {item.primary.label}</strong> · {item.target?.label ?? "Persona-wide"}
+        {appName && <div style={{ fontSize: 12 }}>Saved application filters: primary {item.primary.appScope || "none (may be environment-wide)"} · indicator {item.indicator.appScope || "none (may be environment-wide)"}</div>}
         <div style={{ fontSize: 12 }}>Primary scope: {item.primaryScope} · Indicator scope: {item.indicatorScope}</div>
         <div style={{ fontSize: 12 }}>Historical holdout: {pct(item.historicalPrecision)} precision, {pct(item.historicalRecall)} recall, {item.historicalLift.toFixed(2)}× lift.</div>
         {!evaluation || evaluation.status === "loading" ? <div role="status">Evaluating new data…</div>

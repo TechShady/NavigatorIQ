@@ -1,6 +1,7 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState } from "react";
 import type { PersonaDef, HeatMetricConfig } from "../types";
+import { buildDqlHeatQuery } from "../queries";
 
 interface Props {
   persona: PersonaDef;
@@ -22,12 +23,11 @@ function unitLabel(displayUnit: string | undefined): string {
   }
 }
 
-function buildMetricDql(metric: HeatMetricConfig): string {
+export function buildMetricDql(metric: HeatMetricConfig): string {
   if (metric.dqlQuery?.trim()) {
-    const dql = metric.dqlQuery
-      .replace(/\$\{from\}/g, "now()-7d")
-      .replace(/\$\{to\}/g, "now()")
-      .replace(/\$\{interval\}/g, "1h");
+    const dql = metric.appScope
+      ? buildDqlHeatQuery(metric, "now()-7d", "now()", "1h")
+      : metric.dqlQuery.replace(/\$\{from\}/g, "now()-7d").replace(/\$\{to\}/g, "now()").replace(/\$\{interval\}/g, "1h").replace(/\$\{appFilter\}/g, "true");
     // timeseries / makeTimeseries return a raw array in `value` — collapse to
     // summary scalars so Davis Copilot receives interpretable numbers, not arrays.
     if (/^\s*timeseries\b/m.test(dql) || /\|\s*makeTimeseries\b/.test(dql)) {
@@ -36,16 +36,17 @@ function buildMetricDql(metric: HeatMetricConfig): string {
     return dql;
   }
   if (!metric.metricKey) return "fetch logs | limit 1";
+  const filter = metric.appScope ? `, filter:frontend.name == ${JSON.stringify(metric.appScope)}` : "";
   if (metric.type === "ratio" && metric.denominatorKey) {
     return [
-      `timeseries numerator=${metric.aggregation}(${metric.metricKey}), denominator=${metric.aggregation}(${metric.denominatorKey}), from:now()-7d, to:now()`,
+      `timeseries numerator=${metric.aggregation}(${metric.metricKey}), denominator=${metric.aggregation}(${metric.denominatorKey}), from:now()-7d, to:now()${filter}`,
       `| fieldsAdd totalNumerator=arraySum(numerator), totalDenominator=arraySum(denominator)`,
       `| fieldsAdd ratePct=if(totalDenominator>0, toDouble(totalNumerator)/toDouble(totalDenominator)*100, else:0.0)`,
       `| fields totalNumerator, totalDenominator, ratePct`,
     ].join("\n");
   }
   return [
-    `timeseries value=${metric.aggregation}(${metric.metricKey}), from:now()-7d, to:now()`,
+    `timeseries value=${metric.aggregation}(${metric.metricKey}), from:now()-7d, to:now()${filter}`,
     `| fieldsAdd avgValue=arrayAvg(value), maxValue=arrayMax(value)`,
     `| fields avgValue, maxValue`,
   ].join("\n");
@@ -215,7 +216,7 @@ export function AutomateModal({ persona, heatMetrics, onClose }: Props) {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
+        <div data-popup-drag-handle style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
           <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 28, height: 28, background: "#4589FF", borderRadius: 7, color: "#fff", flexShrink: 0 }}>
             <GridIcon size={14} />
           </span>
