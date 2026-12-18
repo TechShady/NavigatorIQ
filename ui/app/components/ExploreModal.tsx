@@ -4,8 +4,8 @@ import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { HeatMetricConfig, FtrPillId, FtrPillSettings } from "../types";
-import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeMetricFmt, parseDqlDrilldownRecords, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
-import { FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills } from "../constants";
+import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
+import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills } from "../constants";
 import { executeDetailQuery, usesMobileSessionRows } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
@@ -1290,6 +1290,27 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
   const [skill, setSkill] = useState<FtrSkillContext | null>(null);
   const records = result.data?.records;
   const parsedRows = records ? parseDqlDrilldownRecords(records) : undefined;
+  const execute = useDetailQuery();
+  const [sessionCounts, setSessionCounts] = useState<{ query: string; counts?: Map<string, number>; error?: string } | null>(null);
+  const errorRatePersona = (["digital", "mobile"] as const).find(persona => {
+    const builtIn = DEFAULT_HEAT_METRICS[persona].find(item => item.label === "Error Rate");
+    return !!builtIn && metric.label === "Error Rate" && metric.dqlQuery === builtIn.dqlQuery && metric.drilldownQuery === builtIn.drilldownQuery;
+  });
+  const sessionQuery = errorRatePersona && parsedRows?.length
+    ? buildErrorRateSessionCountQuery(parsedRows.map(row => row.displayName), activeRange.from, activeRange.to, errorRatePersona === "mobile")
+    : "";
+  useEffect(() => {
+    if (!sessionQuery) return;
+    let active = true;
+    setSessionCounts({ query: sessionQuery });
+    execute(sessionQuery, true).then(records => {
+      if (active) setSessionCounts({ query: sessionQuery, counts: parseErrorRateSessionCounts(records) });
+    }).catch(error => {
+      if (active) setSessionCounts({ query: sessionQuery, error: error instanceof Error ? error.message : String(error) });
+    });
+    return () => { active = false; };
+  }, [execute, sessionQuery]);
+  const currentSessionCounts = sessionCounts?.query === sessionQuery ? sessionCounts : null;
   const higherIsBetterForSort = typeof metric.warningThreshold === "number" && typeof metric.criticalThreshold === "number" && metric.warningThreshold !== metric.criticalThreshold
     ? metric.warningThreshold > metric.criticalThreshold
     : isHigherBetter(metric.metricKey, metric.label);
@@ -1337,6 +1358,12 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
           {result.isError && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Query failed: {result.error.message}</div>}
           {result.isSuccess && rows === null && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Drill-down query must return a text displayName and numeric value for each row.</div>}
           {result.isSuccess && rows?.length === 0 && <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this metric in the selected timeframe.</div>}
+          {errorRatePersona && rows && rows.length > 0 && <>
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 150px 100px minmax(0, 2fr)", gap: 8, color: "rgba(255,255,255,0.5)", fontSize: 11, paddingBottom: 4 }}>
+              <span>Application</span><span style={{ textAlign: "right" }}>Error Rate</span><span style={{ textAlign: "right" }} title="Distinct sessions with real-user events in the selected range">Sessions</span><span />
+            </div>
+            {currentSessionCounts?.error && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Session counts unavailable: {currentSessionCounts.error}</div>}
+          </>}
           {result.isSuccess && rows?.map((row, i) => {
             const errorRow = !!errorFrontend && row.frontend === errorFrontend && row.errorType !== undefined;
             const hostId = isBuiltInRowQuery(metric, "network") && /^HOST-[0-9A-Fa-f]{16}$/.test(row.entityId ?? "") ? row.entityId : undefined;
@@ -1354,9 +1381,10 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
               ? { converted: row.numerator, sessions: row.denominator }
               : undefined;
             return (
-              <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 88px minmax(0, 2fr)", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
+              <div key={i} style={{ display: "grid", gridTemplateColumns: errorRatePersona ? "minmax(120px, 1fr) 150px 100px minmax(0, 2fr)" : "minmax(120px, 1fr) 88px minmax(0, 2fr)", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
                 <span style={{ minWidth: 0, fontSize: 13, color: "#C9D8F0", overflowWrap: "anywhere" }}>{row.displayName}</span>
                 <span style={{ fontSize: 13, fontWeight: 700, color: valueColor, textAlign: "right", whiteSpace: "nowrap" }}>{formatValue(row.value)}</span>
+                {errorRatePersona && <span style={{ fontSize: 12, color: "#C9D8F0", textAlign: "right" }}>{currentSessionCounts?.counts ? (currentSessionCounts.counts.get(row.displayName) ?? 0).toLocaleString() : "—"}</span>}
                 <FtrPillGroup settings={ftrPills}>
                   <FtrPill id="open" settings={ftrPills}>{linkTemplate ? <FtrLinkButton template={linkTemplate} row={row.displayName} /> : mobile && canDrill
                     ? <button

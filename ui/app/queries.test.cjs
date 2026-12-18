@@ -49,7 +49,8 @@ test("Digital application scope filters supported metrics and rejects unmapped c
 });
 
 test("Digital Experience includes an event-based Error Rate metric after Errors", () => {
-  const { buildDqlHeatQuery, scopeDigitalMetrics } = require("./queries.ts");
+  const { buildDqlHeatQuery, buildDqlDrilldownQuery, scopeDigitalMetrics } = require("./queries.ts");
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
   const metrics = DEFAULT_HEAT_METRICS.digital;
   const errorsIndex = metrics.findIndex(metric => metric.label === "Errors");
   const metric = metrics[errorsIndex + 1];
@@ -62,6 +63,33 @@ test("Digital Experience includes an event-based Error Rate metric after Errors"
   assert.match(query, /frontend\.name == "Example App"/);
   assert.match(query, /countIf\(__errorCount > 0, default:0\), events=count\(default:0\)/);
   assert.match(query, /errors\[\].*100\.0.*events\[\]/);
+  const drill = buildDqlDrilldownQuery(scoped, "from", "to", "5m");
+  assert.match(drill, /frontend\.name == "Example App"/);
+  assert.match(drill, /errors=countIf\(__errorCount > 0\), events=count\(\)/);
+  assert.match(drill, /by:\{displayName=frontend\.name\}/);
+  assert.match(drill, /errors\) \* 100\.0 \/ toDouble\(events\)/);
+  const { drilldownQuery, ...saved } = metric;
+  assert.equal(resolvePersonaHeatMetrics("digital", [saved]).find(item => item.label === "Error Rate").drilldownQuery, drilldownQuery);
+});
+
+test("Error Rate session counts are scoped to displayed app names and the selected range", () => {
+  const { buildErrorRateSessionCountQuery, parseErrorRateSessionCounts } = require("./queries.ts");
+  const names = ['App "A"', "B", "B"];
+  const digital = buildErrorRateSessionCountQuery(names, "start", "end", false);
+  const mobile = buildErrorRateSessionCountQuery(names, "start", "end", true);
+  for (const query of [digital, mobile]) {
+    assert.match(query, /from:start, to:end/);
+    assert.match(query, /dt\.rum\.user_type == "synthetic" OR isNull\(dt\.rum\.user_type\)/);
+    assert.ok(query.includes(`in(frontend.name, ${JSON.stringify(names[0])}, "B")`));
+    assert.match(query, /sessions=countDistinctExact\(dt\.rum\.session\.id\)/);
+  }
+  assert.doesNotMatch(digital, /application\.type/);
+  assert.match(mobile, /dt\.rum\.application\.type == "mobile"/);
+  assert.throws(() => buildErrorRateSessionCountQuery([], "a", "b", true), /application name/);
+  assert.deepEqual([...parseErrorRateSessionCounts([{ displayName: "A", sessions: "12" }, { displayName: "B", sessions: 0 }])], [["A", 12], ["B", 0]]);
+  for (const rows of [[{ displayName: "A", sessions: null }], [{ displayName: "A", sessions: -1 }], [{ displayName: "A", sessions: 1.5 }], [{ displayName: "A", sessions: 1 }, { displayName: "A", sessions: 2 }]]) {
+    assert.throws(() => parseErrorRateSessionCounts(rows), /invalid or duplicate/);
+  }
 });
 
 test("Mobile application scope enforces mobile type and filters expanded session app names", () => {

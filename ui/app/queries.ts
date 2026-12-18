@@ -1030,6 +1030,27 @@ export function buildDqlDrilldownQuery(metric: HeatMetricConfig, from: string, t
   return metric.appScopeType === "mobile" ? applyAppFilter(query, metric) : query;
 }
 
+export function buildErrorRateSessionCountQuery(appNames: string[], from: string, to: string, mobile: boolean): string {
+  if (!appNames.length || appNames.some(name => !name.trim())) throw new Error("Session counts require at least one application name.");
+  return `fetch user.events, from:${from}, to:${to}
+| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)
+${mobile ? '| filter dt.rum.application.type == "mobile"\n' : ""}| filter in(frontend.name, ${[...new Set(appNames)].map(name => JSON.stringify(name)).join(", ")})
+| summarize sessions=countDistinctExact(dt.rum.session.id), by:{displayName=frontend.name}`;
+}
+
+export function parseErrorRateSessionCounts(records: DqlRecord[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const record of records) {
+    const raw = record.sessions;
+    const count = typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "") ? Number(raw) : NaN;
+    if (typeof record.displayName !== "string" || !record.displayName.trim() || !Number.isSafeInteger(count) || count < 0 || counts.has(record.displayName)) {
+      throw new Error("Session count query returned invalid or duplicate application rows.");
+    }
+    counts.set(record.displayName, count);
+  }
+  return counts;
+}
+
 export function buildMobileErrorDetailQuery(frontend: string, errorType: string | null, from: string, to: string, kind: "history" | "dimension" | "impact", interval = "1h"): string {
   const filter = `frontend.name == ${JSON.stringify(frontend)} and ${errorType === null ? "isNull(error.type)" : `error.type == ${JSON.stringify(errorType)}`}`;
   if (kind === "history") return `timeseries value=sum(dt.frontend.error.count, default:0), filter:${filter}, from:${from}, to:${to}, interval:${interval}`;

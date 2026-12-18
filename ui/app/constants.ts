@@ -25,6 +25,7 @@ export function resolveFtrPills(settings?: FtrPillSettings): FtrPillSettings {
 }
 
 export const IQ_WHATS_NEW: string[] = [
+  "Compare observed session counts alongside Digital and Mobile Error Rate app breakdowns",
   "Mobile Error Rate normalizes non-crash frontend errors by active session-minutes",
   "Open the current tenant's Knowledgebase App from Follow the Red Skills to upload a downloaded skill",
   "Choose preset or custom timeframes with adaptive heat buckets and a confirmation for ranges over seven days",
@@ -495,7 +496,17 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
 | filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings
 | fieldsAdd __errorCount=coalesce(error.csp_violation_count, 0) + coalesce(error.exception_count, 0) + coalesce(error.http_4xx_count, 0) + coalesce(error.http_5xx_count, 0) + coalesce(error.http_other_count, 0)
 | makeTimeseries errors=countIf(__errorCount > 0, default:0), events=count(default:0), interval:\${interval}
-| fieldsAdd value=iCollectArray(if(events[] > 0, toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))` },
+| fieldsAdd value=iCollectArray(if(events[] > 0, toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))`,
+      drilldownQuery: `fetch user.events, from:\${from}, to:\${to}
+| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)
+| filter characteristics.has_page_summary or characteristics.has_w3c_navigation_timings
+| filter isNotNull(frontend.name)
+| fieldsAdd __errorCount=coalesce(error.csp_violation_count, 0) + coalesce(error.exception_count, 0) + coalesce(error.http_4xx_count, 0) + coalesce(error.http_5xx_count, 0) + coalesce(error.http_other_count, 0)
+| summarize errors=countIf(__errorCount > 0), events=count(), by:{displayName=frontend.name}
+| fieldsAdd value=if(events > 0, toDouble(errors) * 100.0 / toDouble(events), else:0.0)
+| fields displayName, value
+| sort value desc
+| limit 50` },
     { label: "Requests", metricKey: "dt.frontend.user_action.count", aggregation: "sum", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.experience.vitals", dimensionConfig: { dimensions: "frontend.name", label: "by App" } },
   ],
   mobile: [
@@ -610,6 +621,9 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
         drilldownDimensionFirstLabel: def.drilldownDimensionFirstLabel,
         drilldownDimensionSecondLabel: def.drilldownDimensionSecondLabel,
       } : {}),
+      ...(persona === "digital" && def.label === "Error Rate" && !metric.drilldownQuery?.trim()
+        ? { drilldownQuery: def.drilldownQuery }
+        : {}),
       displaySuffix: legacyMobileErrorRate ? def.displaySuffix : metric.displaySuffix ?? def.displaySuffix,
       warningThreshold: metric.warningThreshold ?? def.warningThreshold,
       criticalThreshold: metric.criticalThreshold ?? def.criticalThreshold,

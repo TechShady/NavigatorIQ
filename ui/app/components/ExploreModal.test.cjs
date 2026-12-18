@@ -21,6 +21,7 @@ test("Follow the Red renders independent sections and scopes row actions to the 
     { displayName: "US", value: 100, numerator: 10, denominator: 10 },
     { displayName: "CA", value: 90, numerator: 9, denominator: 10 },
   ];
+  let sessionCountError = false;
   let deepDiveTarget;
   let dimensionProps;
   let impactPanelProps;
@@ -51,6 +52,11 @@ test("Follow the Red renders independent sections and scopes row actions to the 
     "../constants": require("../constants.ts"),
     "./DqlDrillData": { usesMobileSessionRows: drillModule.exports.usesMobileSessionRows, executeDetailQuery: async (query, complete) => {
       queries.push(query);
+      if (query.includes("sessions=countDistinctExact(dt.rum.session.id)")) {
+        assert.equal(complete, true);
+        if (sessionCountError) throw new Error("Session permission denied");
+        return [{ displayName: "US", sessions: 42 }];
+      }
       if (query.includes("makeTimeseries")) {
         assert.equal(complete, true);
         const from = JSON.parse(query.match(/from:("[^"]+")/)[1]);
@@ -333,6 +339,13 @@ test("Follow the Red renders independent sections and scopes row actions to the 
         from: "now()-2h", to: "now()", bucketMs: 300000, onClose: () => {},
       })));
       const row = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");
+      if (metric.label === "Error Rate") {
+        assert.equal(row.children[2].textContent, "42");
+        assert.match(document.body.textContent, /Sessions/);
+        assert.match(queries.at(-1), /dt\.rum\.application\.type == "mobile"/);
+      } else {
+        assert.notEqual(row.children[2].textContent, "42");
+      }
       await act(async () => [...row.querySelectorAll("button")].find(button => button.textContent === "Simulate").click());
       assert.equal(simulationProps.context.mobileSession, true);
       assert.equal(simulationProps.context.target.row, "US");
@@ -343,6 +356,21 @@ test("Follow the Red renders independent sections and scopes row actions to the 
       await act(async () => [...row.querySelectorAll("button")].find(button => button.textContent === "Diagnose").click());
       assert.equal(dqlDrillProps.personaLabel, "Mobile Experience");
     }
+    const digitalError = require("../constants.ts").DEFAULT_HEAT_METRICS.digital.find(metric => metric.label === "Error Rate");
+    await act(async () => root.render(React.createElement(loaded.exports.DqlExploreModal, {
+      key: "digital-error", query: "unused", metric: digitalError, from: "now()-2h", to: "now()",
+      bucketFrom: '"2026-12-11T12:00:00.000Z"', bucketTo: '"2026-12-11T12:05:00.000Z"', onClose: () => {},
+    })));
+    let digitalRow = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");
+    assert.equal(digitalRow.children[2].textContent, "42");
+    assert.match(queries.at(-1), /from:"2026-12-11T12:00:00.000Z", to:"2026-12-11T12:05:00.000Z"/);
+    assert.doesNotMatch(queries.at(-1), /dt\.rum\.application\.type/);
+    sessionCountError = true;
+    await act(async () => document.querySelector('[aria-label="Show selected timeframe"]').click());
+    digitalRow = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");
+    assert.equal(digitalRow.children[2].textContent, "—");
+    assert.match(document.body.textContent, /Session counts unavailable: Session permission denied/);
+    sessionCountError = false;
     const networkMetric = require("../constants.ts").DEFAULT_HEAT_METRICS.network[0];
     const hostId = "HOST-1234567890ABCDEF";
     dqlRecords = [{ displayName: `Host [${hostId}]`, entityId: hostId, value: 10 }];

@@ -1,6 +1,6 @@
 # NavigatorIQ Launcher — User Guide
 
-> **Version:** 0.4.219 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
+> **Version:** 0.4.220 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
 
 ---
 
@@ -139,6 +139,8 @@ Users can create custom personas in **Settings → All Users → Personas**. Cus
 ### Application-scoped Digital Experience
 
 Digital Experience's built-in metrics include **Error Rate** directly after **Errors**. It is event-based: for each bucket, it divides qualifying RUM events with one or more error signals by all qualifying RUM events, then multiplies by 100. It excludes synthetic and null-user-type events and limits the calculation to page-summary or navigation-timing events. Mobile Experience Error Rate instead normalizes non-crash `dt.frontend.error.count` errors by active session-minutes.
+
+Follow the Red for the built-in Digital and Mobile Error Rate metrics shows a **Sessions** column for each app. It counts distinct session IDs observed in real-user `user.events` for the selected bucket or timeframe; mobile counts only mobile events. This contextual count is not the rate denominator and can undercount sessions without IDs or events in the range. If the count query fails, the rate remains visible and the panel reports the error.
 
 Digital Experience and its clones have a personal application filter under **Settings → Metrics**. Open the dropdown to search its first 1,000 applications seen in the last 7 days; the default is **All applications**. Set a filter on a clone to isolate its app's activity while retaining the same shared persona definition. Custom `user.events` queries default to `frontend.name`; other DQL metrics need an application filter field and may need a value override when the source uses a different field or identifier. If a query already has an exact application filter, it takes precedence over a conflicting override. Unsupported or unmapped metrics are unavailable rather than silently shown without the requested scope. Problem and deployment assessments remain environment-wide.
 
