@@ -25,6 +25,7 @@ export function resolveFtrPills(settings?: FtrPillSettings): FtrPillSettings {
 }
 
 export const IQ_WHATS_NEW: string[] = [
+  "Mobile Error Rate normalizes non-crash frontend errors by active session-minutes",
   "Open the current tenant's Knowledgebase App from Follow the Red Skills to upload a downloaded skill",
   "Choose preset or custom timeframes with adaptive heat buckets and a confirmation for ranges over seven days",
   "Filter persona queries and investigations by Dynatrace segments from the main header",
@@ -127,7 +128,7 @@ export const PERSONAS: PersonaDef[] = [
     label: "Mobile Experience",
     icon: "📱",
     description: "Mobile sessions, errors & crashes",
-    tabSummary: "Mobile session counts, errors, event error rate, crash-session counts, and session crash rate. Includes per-app Follow the Red, history, and country/OS breakdowns.",
+    tabSummary: "Mobile session counts, usage-normalized error rate, crash-session counts, and session crash rate. Includes per-app Follow the Red, history, and country/OS breakdowns.",
   },
   {
     id: "devops",
@@ -399,34 +400,45 @@ ${dimensions}`,
   };
 }
 
-function mobileEventRateMetric(label: string): HeatMetricConfig {
+function mobileErrorRateMetric(label: string): HeatMetricConfig {
   const exploreAppPath = "my.mobile.navigation.app";
-  const base = `fetch user.events, from:\${from}, to:\${to}
-| filter dt.rum.application.type == "mobile"`;
-  const row = `${base}
-| filter frontend.name == \${row}`;
-  const series = `| makeTimeseries errors=countIf(characteristics.has_error == true, default:0), events=count(default:0), interval:\${interval}, nonempty:true
-| fieldsAdd value=iCollectArray(if(events[] > 0, toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))`;
-  const dimensions = `| summarize numerator=countIf(characteristics.has_error == true), denominator=count(),
-    by:{country=geo.country.name, os=os.name}
-| fieldsAdd numerator=toDouble(numerator), denominator=toDouble(denominator)`;
+  const filter = `(startsWith(toString(dt.rum.application.entity), "MOBILE_APPLICATION-") and dt.rum.user_type != "synthetic" and isNotNull(dt.rum.user_type) and \${appFilter})`;
+  const series = `{
+  errors=sum(dt.frontend.error.count, rate:1m, default:0, filter:error.type != "crash"),
+  activeSessions=avg(dt.frontend.session.active.estimated_count, default:0)
+}`;
+  const scalarSeries = `{
+  errors=sum(dt.frontend.error.count, rate:1m, default:0, scalar:true, filter:error.type != "crash"),
+  activeSessions=avg(dt.frontend.session.active.estimated_count, default:0, scalar:true)
+}`;
   return {
-    label, metricKey: "", aggregation: "avg", type: "dql",
-    isTraffic: false, displayUnit: "pct", displaySuffix: "%",
+    label, metricKey: "dt.frontend.error.count", aggregation: "sum", type: "dql",
+    isTraffic: false, displayUnit: "count", displaySuffix: "/1k active session-min",
     dimensionConfig: { dimensions: "frontend.name", label: "by App" },
-    dqlQuery: `${base}
-${series}`,
-    drilldownQuery: `${base}
-| filter isNotNull(frontend.name)
-| summarize numerator=countIf(characteristics.has_error == true), denominator=count(), by:{displayName=frontend.name}
-| fieldsAdd value=if(denominator > 0, toDouble(numerator) * 100.0 / toDouble(denominator), else:0.0)
-| fields displayName, value, numerator, denominator
+    dqlQuery: `timeseries ${series},
+  interval:\${interval},
+  filter:${filter},
+  from:\${from}, to:\${to}
+| fieldsAdd value=coalesce(if(activeSessions[] > 0, errors[] * 1000.0 / activeSessions[], else:0.0), 0.0)`,
+    drilldownQuery: `timeseries ${scalarSeries},
+  by:{frontend.name},
+  filter:${filter},
+  from:\${from}, to:\${to}
+| fieldsAdd value=coalesce(if(activeSessions > 0, errors * 1000.0 / activeSessions, else:0.0), 0.0)
+| fields displayName=frontend.name, value
 | sort value desc
 | limit 50`,
-    drilldownHistoryQuery: `${row}
-${series}`,
-    drilldownDimensionQuery: `${row}
-${dimensions}`,
+    drilldownHistoryQuery: `timeseries ${series},
+  interval:\${interval},
+    filter:(startsWith(toString(dt.rum.application.entity), "MOBILE_APPLICATION-") and dt.rum.user_type != "synthetic" and isNotNull(dt.rum.user_type) and \${appFilter} and frontend.name == \${row}),
+  from:\${from}, to:\${to}
+| fieldsAdd value=coalesce(if(activeSessions[] > 0, errors[] * 1000.0 / activeSessions[], else:0.0), 0.0)`,
+    drilldownDimensionQuery: `fetch user.events, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"
+| filter frontend.name == \${row}
+| filter characteristics.has_error == true
+| summarize value=count(), by:{country=geo.country.name, os=os.name}
+| sort value desc`,
     drilldownDimensionFirstLabel: "Country",
     drilldownDimensionSecondLabel: "Operating system",
     exploreAppPath,
@@ -489,7 +501,7 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
   mobile: [
     { ...mobileHeatMetric("Sessions", "count(default:0)", "count()"), isTraffic: true },
     mobileHeatMetric("Errors", "sum(coalesce(error.count, 0), default:0)", "sum(coalesce(error.count, 0))"),
-    mobileEventRateMetric("Error Rate"),
+    mobileErrorRateMetric("Error Rate"),
     mobileHeatMetric("Crashes", "countIf(error.has_crash == true, default:0)", "countIf(error.has_crash == true)"),
     mobileHeatMetric("Crash Rate", "avg(sessionRate, default:0)", "avg(sessionRate)", "coalesce(error.has_crash, false)"),
   ],
@@ -560,6 +572,14 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
   const builtIn = defaults.map(def => {
     const metric = savedByLabel.get(def.label);
     if (!metric) return def;
+    const savedMobileErrorQuery = metric.dqlQuery ?? "";
+    const legacyMobileErrorRate = persona === "mobile" && def.label === "Error Rate" && (
+      (/fetch user\.events/i.test(savedMobileErrorQuery)
+        && /characteristics\.has_error\s*==\s*true/.test(savedMobileErrorQuery)
+        && /100\.0\s*\/\s*toDouble\(events\[\]\)/.test(savedMobileErrorQuery))
+      || (/sum\s*\(\s*dt\.frontend\.error\.count\s*,\s*rate\s*:\s*1m/i.test(savedMobileErrorQuery)
+        && !/dt\.frontend\.session\.active\.estimated_count/i.test(savedMobileErrorQuery))
+    );
     const personaRowDefaults = persona === "dba" || persona === "network";
     const legacyNetworkQuery = persona === "network" && def.drilldownQuery
       ? def.drilldownQuery.replace(", entityId=toString(dt.smartscape.host), value", ", value")
@@ -583,7 +603,14 @@ export function resolvePersonaHeatMetrics(persona: PersonaId, saved?: HeatMetric
         drilldownDimensionSecondLabel: metric.drilldownDimensionSecondLabel ?? (defaultDimensions ? def.drilldownDimensionSecondLabel : undefined),
         drilldownDimensionDisplayUnit: metric.drilldownDimensionDisplayUnit ?? (defaultDimensions ? def.drilldownDimensionDisplayUnit : undefined),
       } : {}),
-      displaySuffix: metric.displaySuffix ?? def.displaySuffix,
+      ...(legacyMobileErrorRate ? {
+        drilldownQuery: def.drilldownQuery,
+        drilldownHistoryQuery: def.drilldownHistoryQuery,
+        drilldownDimensionQuery: def.drilldownDimensionQuery,
+        drilldownDimensionFirstLabel: def.drilldownDimensionFirstLabel,
+        drilldownDimensionSecondLabel: def.drilldownDimensionSecondLabel,
+      } : {}),
+      displaySuffix: legacyMobileErrorRate ? def.displaySuffix : metric.displaySuffix ?? def.displaySuffix,
       warningThreshold: metric.warningThreshold ?? def.warningThreshold,
       criticalThreshold: metric.criticalThreshold ?? def.criticalThreshold,
       exploreAppPath: metric.exploreAppPath ?? def.exploreAppPath,

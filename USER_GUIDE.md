@@ -1,6 +1,6 @@
 # NavigatorIQ Launcher — User Guide
 
-> **Version:** 0.4.218 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
+> **Version:** 0.4.219 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
 
 ---
 
@@ -111,26 +111,26 @@ NavigatorIQ ships with nine built-in personas. Switch between them using the per
 | **Network Admin** | Bytes sent/received, packets, retransmissions |
 | **DevOps / CI/CD** | Services, infra, log errors, deployments |
 | **Digital Experience** | Web vitals, action duration, errors, error rate and requests |
-| **Mobile Experience** | Mobile sessions, errors, error-event rate, crash sessions, crash-session rate |
+| **Mobile Experience** | Mobile sessions, errors, usage-normalized error rate, crash sessions, crash-session rate |
 | **K8s** | Container CPU/memory, OOMKills, pod scheduling |
 
 Switching personas instantly updates the heat strip, assessment items, and intelligence narrative for that role.
 
 ### Mobile Experience
 
-The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five DQL metrics over mobile `user.sessions` and `user.events`: **Sessions**, **Errors**, **Error Rate**, **Crashes**, and **Crash Rate**. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
+The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five metrics: **Sessions**, **Errors**, **Crashes**, and **Crash Rate** use mobile `user.sessions`; **Error Rate** uses the frontend error-count metric. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
 
-All five metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Error Rate** and **Crash Rate** default to a `%` unit suffix. Existing per-user overrides are kept; users can use the persona's metric reset to restore the built-in defaults.
+All five metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Error Rate** defaults to errors per 1,000 active session-minutes; **Crash Rate** defaults to `%`. Existing per-user overrides are kept; users can use the persona's metric reset to restore the built-in defaults.
 
 - **Errors** sums session error counts; **Crashes** counts sessions containing a crash, not individual crash events.
-- **Error Rate** is event-based: mobile RUM events with `characteristics.has_error == true` divided by all mobile RUM events in each bucket, as a percentage. **Crash Rate** remains an affected-session percentage: sessions with `error.has_crash == true` divided by all mobile sessions.
-- Empty rate buckets display 0% as a no-traffic convention, not proof of healthy traffic. Rate dimensions aggregate numerator and denominator counts before calculating percentages. Donut size represents event share for Error Rate and session share for Crash Rate, separately from the displayed rate.
-- Sessions involving multiple frontends contribute to each frontend's session-based metrics, and session-level errors/crashes are not attributed exclusively to that frontend. Error Rate instead counts events under their recorded `frontend.name`. Recent data may be incomplete due to session ingestion delay.
+- **Error Rate** divides non-crash `dt.frontend.error.count` errors per minute by the average active mobile sessions, then scales to errors per 1,000 active session-minutes. It filters to `MOBILE_APPLICATION` entities and excludes synthetic and null-user-type telemetry. **Crash Rate** remains an affected-session percentage: sessions with `error.has_crash == true` divided by all mobile sessions.
+- Error Rate is an exposure-normalized intensity measure, not a percentage or total error volume. Low-usage buckets can be volatile; null values and buckets with no active sessions display zero, which is not proof of healthy traffic. Compare the separate **Errors** metric for absolute volume. The country/OS breakdown counts error-bearing RUM events and may differ from the metric value. Crash Rate dimension summaries aggregate numerator and denominator session counts before calculating percentages. Donut size represents the denominator share, separately from the displayed crash rate.
+- Sessions involving multiple frontends contribute to each frontend's session-based metrics, and session-level errors/crashes are not attributed exclusively to that frontend. Error Rate uses the frontend name recorded on the metric. Recent RUM data may be incomplete due to ingestion delay.
 - Thresholds are intentionally unset: configure warning and critical levels for your environment under **Settings → Heat Metrics → Mobile Experience**. Sessions is a traffic metric.
 
 Existing custom personas, including any named Mobile Experience, and their saved settings are preserved separately. The built-in persona does not automatically copy or replace them.
 
-Mobile Experience and its clones also have a personal app filter under **Settings → Metrics**. Open the dropdown to search its first 1,000 apps with mobile sessions in the last 7 days, not web apps. Selecting an app scopes mobile `user.sessions` and `user.events` queries to that `frontend.name` and enforces `dt.rum.application.type == "mobile"`; session queries expand `frontend.name` before filtering. Other DQL sources cannot be safely scoped and are marked unavailable rather than shown unfiltered. Conversion metrics can use the same optional **Average order value** and currency settings for Impact estimates.
+Mobile Experience and its clones also have a personal app filter under **Settings → Metrics**. Open the dropdown to search its first 1,000 apps with mobile sessions in the last 7 days, not web apps. Selecting an app scopes mobile `user.sessions` and `user.events` queries to that `frontend.name` and enforces `dt.rum.application.type == "mobile"`; the built-in Error Rate's frontend error-count and active-session metrics are scoped by `frontend.name` and the mobile application entity ID. Session queries expand `frontend.name` before filtering. Other DQL sources cannot be safely scoped and are marked unavailable rather than shown unfiltered. Conversion metrics can use the same optional **Average order value** and currency settings for Impact estimates.
 
 ### Custom personas
 
@@ -138,7 +138,7 @@ Users can create custom personas in **Settings → All Users → Personas**. Cus
 
 ### Application-scoped Digital Experience
 
-Digital Experience's built-in metrics include **Error Rate** directly after **Errors**. It is event-based: for each bucket, it divides qualifying RUM events with one or more error signals by all qualifying RUM events, then multiplies by 100. It excludes synthetic and null-user-type events and limits the calculation to page-summary or navigation-timing events. Mobile Experience Error Rate is also event-based, using mobile RUM events with `characteristics.has_error == true` over all mobile RUM events in each bucket.
+Digital Experience's built-in metrics include **Error Rate** directly after **Errors**. It is event-based: for each bucket, it divides qualifying RUM events with one or more error signals by all qualifying RUM events, then multiplies by 100. It excludes synthetic and null-user-type events and limits the calculation to page-summary or navigation-timing events. Mobile Experience Error Rate instead normalizes non-crash `dt.frontend.error.count` errors by active session-minutes.
 
 Digital Experience and its clones have a personal application filter under **Settings → Metrics**. Open the dropdown to search its first 1,000 applications seen in the last 7 days; the default is **All applications**. Set a filter on a clone to isolate its app's activity while retaining the same shared persona definition. Custom `user.events` queries default to `frontend.name`; other DQL metrics need an application filter field and may need a value override when the source uses a different field or identifier. If a query already has an exact application filter, it takes precedence over a conflicting override. Unsupported or unmapped metrics are unavailable rather than silently shown without the requested scope. Problem and deployment assessments remain environment-wide.
 
@@ -562,7 +562,7 @@ For each metric, configure:
 - **Traffic / Performance toggle** — Traffic (blue) = high values are expected; Performance (orange) = high values are bad
 - **Display unit** — how values are shown in the UI (ms, %, count, etc.)
 - **Follow the Red — Dimension Split** — configure how data is broken down when you drill into this metric
-- **Application filter** (Digital Experience and Mobile Experience, including clones) — choose a web app or mobile app, respectively, to scope supported metric queries. Digital DQL can specify a source field and optional mapped value override. Mobile DQL is restricted to mobile `user.events` or `user.sessions` and automatically scopes `frontend.name` while enforcing mobile application type.
+- **Application filter** (Digital Experience and Mobile Experience, including clones) — choose a web app or mobile app, respectively, to scope supported metric queries. Digital DQL can specify a source field and optional mapped value override. Custom Mobile DQL is restricted to mobile `user.events` or `user.sessions` and automatically scopes `frontend.name` while enforcing mobile application type; built-in Mobile Error Rate's error-count and active-session metrics are scoped by mobile application entity ID.
 - **Average order value and currency** (conversion metrics) — optional inputs for a measured cohort revenue estimate. They do not prove causation or recoverable revenue.
 
 ### Follow the Red — Dimension Split
@@ -698,24 +698,30 @@ fetch user.sessions, from:${from}, to:${to}
 
 Without these queries, the corresponding panels explain what is missing. **Diagnose** combines hourly history with the leading segments in the selected timeframe when a dimension query is available. **Baseline** shows the prior hourly distribution and a three-standard-deviation review band. **Anomaly** compares the latest complete hour with that band; this is a statistical review signal, not a confirmed incident.
 
-For session-based Mobile Experience metrics, **Impact** shows recorded sessions with errors or crashes and the telemetry coverage for each count. Error Rate is event-based, so its event percentages do not identify the affected sessions; session impact is unavailable for that row. Session-based crash data is counted by session start time, can be delayed after ending, and can include errors from other frontends in the same session. Mobile blast radius and hop analysis require events in the selected timeframe to identify exactly one frontend, plus available Smartscape relationships. If some events lack frontend IDs, Impact flags their count and shows only the identified frontend's topology; those events cannot be attributed to it and may belong to another frontend. Conflicting or absent identities leave topology unavailable. Generic DQL without affected-session telemetry does not estimate impact. The app does not infer a Dynatrace destination for arbitrary DQL.
+For session-based Mobile Experience metrics, **Impact** shows recorded sessions with errors or crashes and the telemetry coverage for each count. Error Rate reports metric errors normalized by active session-minutes rather than affected sessions, so session impact is unavailable for that row. Session-based crash data is counted by session start time, can be delayed after ending, and can include errors from other frontends in the same session. Mobile blast radius and hop analysis require events in the selected timeframe to identify exactly one frontend, plus available Smartscape relationships. If some events lack frontend IDs, Impact flags their count and shows only the identified frontend's topology; those events cannot be attributed to it and may belong to another frontend. Conflicting or absent identities leave topology unavailable. Generic DQL without affected-session telemetry does not estimate impact. The app does not infer a Dynatrace destination for arbitrary DQL.
 
 When Dynatrace Intelligence is enabled in General settings, mobile and custom DQL **Diagnose** include its guidance when hourly history is available. Its context includes the selected persona, row, timeframe and history summary, but not segment, trace, deployment or problem evidence. Treat AI explanations as hypotheses to validate.
 
-##### Mobile error-event and crash-session percentages
+##### Mobile error intensity and crash-session percentage
 
-Mobile Error Rate is the percentage of `user.events` records with `characteristics.has_error == true` among all mobile `user.events` in each bucket. Mobile Crash Rate remains the percentage of `user.sessions` records with `error.has_crash == true`. The error rate measures event share, not the percentage of sessions affected.
+Mobile Error Rate divides non-crash frontend errors per minute from `dt.frontend.error.count` by the average active mobile sessions and scales the result to errors per 1,000 active session-minutes. It filters to `MOBILE_APPLICATION` entity IDs and excludes synthetic and null-user-type telemetry. This is an exposure-normalized intensity measure, not an event or session percentage; low active-session counts can make it volatile. Null values and buckets with no active sessions are displayed as zero. Mobile Crash Rate remains the percentage of `user.sessions` records with `error.has_crash == true`.
 
-For percentage metrics, set Display Unit to Percent (`pct`), keep higher values as worse, and return values on the 0-100 scale. The built-in Error Rate query counts error events and total mobile events per bucket:
+The built-in Error Rate query uses the metric's per-minute error rate and average active-session count:
 
 ```dql
-fetch user.events, from:${from}, to:${to}
-| filter dt.rum.application.type == "mobile"
-| makeTimeseries errors=countIf(characteristics.has_error == true, default:0),
-    events=count(default:0), interval:${interval}, nonempty:true
-| fieldsAdd value=iCollectArray(if(events[] > 0,
-    toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))
+timeseries {
+    errors=sum(dt.frontend.error.count, rate:1m, default:0, filter:error.type != "crash"),
+    activeSessions=avg(dt.frontend.session.active.estimated_count, default:0)
+},
+    interval:${interval},
+    filter:(startsWith(toString(dt.rum.application.entity), "MOBILE_APPLICATION-")
+      and dt.rum.user_type != "synthetic"
+      and isNotNull(dt.rum.user_type)),
+    from:${from}, to:${to}
+| fieldsAdd value=coalesce(if(activeSessions[] > 0, errors[] * 1000.0 / activeSessions[], else:0.0), 0.0)
 ```
+
+Per-app Error Rate drill-downs and hourly history use the same error/session normalization, filtered by mobile frontend name. The country/OS breakdown is supporting context from `user.events`; it counts RUM events with `characteristics.has_error == true`, not normalized metric errors. Its counts can therefore differ from the heat-strip value.
 
 The built-in Crash Rate query remains session-based:
 
@@ -728,20 +734,9 @@ fetch user.sessions, from:${from}, to:${to}
     from:toTimestamp(${from}), to:toTimestamp(${to}), nonempty:true
 ```
 
-Empty buckets display 0% as a no-traffic convention, not proof of healthy traffic. Mobile event data can be delayed or incomplete.
+Empty buckets display zero as a no-traffic convention, not proof of healthy traffic. Metric data and RUM event data can be delayed or incomplete.
 
-Per-app Error Rate drill-downs and history use the same event formula, filtered by `frontend.name`. For **Per-row dimension DQL**, event-rate queries return `country`, `os`, `numerator` (error events), and `denominator` (all events):
-
-```dql
-fetch user.events, from:${from}, to:${to}
-| filter dt.rum.application.type == "mobile"
-| filter frontend.name == ${row}
-| summarize numerator=countIf(characteristics.has_error == true), denominator=count(),
-    by:{country=geo.country.name, os=os.name}
-| fieldsAdd numerator=toDouble(numerator), denominator=toDouble(denominator)
-```
-
-For crash-session rates, query `user.sessions` and use `countIf(error.has_crash == true)` with `count()` as the denominator. Counts must be numeric, non-negative, and satisfy `numerator <= denominator` in every record. Do not mix count-only and rate records. The app sums numerators and denominators separately for each country/OS, then calculates `100 * numerator / denominator`; it never sums or averages precomputed percentages. Zero-denominator groups are omitted. The legend shows **Rate** and **Share** separately: donut sizes represent the denominator share (events for Error Rate, sessions for Crash Rate), not the rate. Hover shows numerator/denominator counts; PDF export includes counts and rate.
+For **Per-row dimension DQL**, the built-in Error Rate returns additive event counts by `country` and `os`; these are diagnostic counts, not the normalized rate. Crash-session percentage queries use `countIf(error.has_crash == true)` as the numerator and `count()` as the denominator. For percentage dimensions, counts must be numeric, non-negative, and satisfy `numerator <= denominator` in every record. The app sums numerators and denominators separately for each country/OS, then calculates `100 * numerator / denominator`; it never sums or averages precomputed percentages. Zero-denominator groups are omitted. Crash Rate donut sizes represent the denominator share (sessions), not the rate. Hover shows the counts and rate; PDF export includes counts and rate.
 
 ### General
 

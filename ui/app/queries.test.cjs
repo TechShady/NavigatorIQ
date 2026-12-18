@@ -704,23 +704,39 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
     const drill = buildDqlDrilldownQuery(metric, from, to, "15m");
     const history = buildDqlDetailQuery(metric.drilldownHistoryQuery, row, from, to, "15m");
     const dimensions = buildDqlDetailQuery(metric.drilldownDimensionQuery, row, from, to);
-    const eventRate = metric.label === "Error Rate";
+    const errorRate = metric.label === "Error Rate";
     for (const query of [main, drill, history, dimensions]) {
-      assert.match(query, eventRate ? /fetch user\.events/ : /fetch user\.sessions/);
-      assert.match(query, /dt\.rum\.application\.type == "mobile"/);
       assert.ok(query.includes(`from:${from}, to:${to}`));
       assert.doesNotMatch(query, /\$\{/);
     }
+    if (errorRate) {
+      for (const query of [main, drill, history]) {
+        assert.match(query, /timeseries\s+\{\s*errors=sum\(dt\.frontend\.error\.count, rate:1m, default:0/);
+        assert.match(query, /activeSessions=avg\(dt\.frontend\.session\.active\.estimated_count, default:0/);
+        assert.match(query, /startsWith\(toString\(dt\.rum\.application\.entity\), "MOBILE_APPLICATION-"\)/);
+        assert.match(query, /error\.type != "crash"/);
+        assert.match(query, /dt\.rum\.user_type != "synthetic"/);
+      }
+      assert.match(main, /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
+      assert.match(drill, /if\(activeSessions > 0, errors \* 1000\.0 \/ activeSessions, else:0\.0\)/);
+      assert.match(history, /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
+      for (const query of [main, drill, history]) assert.match(query, /coalesce\(if\(.+\), 0\.0\)/);
+      assert.match(drill, /by:\{frontend\.name\}/);
+      assert.match(history, /frontend\.name ==/);
+      assert.match(dimensions, /fetch user\.events/);
+      assert.match(dimensions, /dt\.rum\.application\.type == "mobile"/);
+      assert.match(dimensions, /characteristics\.has_error == true/);
+      assert.match(dimensions, /by:\{country=geo\.country\.name, os=os\.name\}/);
+      continue;
+    }
+    for (const query of [main, drill, history, dimensions]) {
+      assert.match(query, /fetch user\.sessions/);
+      assert.match(query, /dt\.rum\.application\.type == "mobile"/);
+    }
     for (const query of [main, history]) {
       assert.match(query, /nonempty:true/);
-      if (eventRate) {
-        assert.match(query, /interval:15m/);
-        assert.match(query, /value=iCollectArray\(if\(events\[\] > 0/);
-        assert.doesNotMatch(query, /time:start_time|sessionRate|error\.count/);
-      } else {
-        assert.match(query, /interval:15m, time:start_time/);
-        assert.match(query, /value=toDouble\(value\[\]\)/);
-      }
+      assert.match(query, /interval:15m, time:start_time/);
+      assert.match(query, /value=toDouble\(value\[\]\)/);
     }
     assert.match(drill, /by:\{displayName=frontend\.name\}/);
     for (const query of [history, dimensions]) {
@@ -730,13 +746,8 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
     if (metric.displayUnit === "pct") {
       assert.match(dimensions, /numerator=countIf\(.+\), denominator=count\(\)/);
       assert.match(dimensions, /numerator=toDouble\(numerator\), denominator=toDouble\(denominator\)/);
-      if (eventRate) {
-        assert.match(main, /errors=countIf\(characteristics\.has_error == true, default:0\), events=count\(default:0\)/);
-        assert.match(drill, /value=if\(denominator > 0, toDouble\(numerator\) \* 100\.0 \/ toDouble\(denominator\)/);
-      } else {
-        assert.match(main, /avg\(sessionRate, default:0\)/);
-        assert.match(drill, /value=avg\(sessionRate\)/);
-      }
+      assert.match(main, /avg\(sessionRate, default:0\)/);
+      assert.match(drill, /value=avg\(sessionRate\)/);
     } else {
       assert.match(dimensions, /value=toDouble\(value\)/);
       assert.match(drill, /value=toDouble\(value\)/);
@@ -744,27 +755,33 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
   }
 });
 
-test("Mobile Experience rate defaults show one percent sign without scaling the rate", () => {
+test("Mobile Error Rate displays errors per 1,000 active session-minutes while Crash Rate remains a percentage", () => {
   const { resolvePersonaHeatMetrics } = require("./constants.ts");
   const { parseDqlHeatResult } = require("./queries.ts");
   const defaults = resolvePersonaHeatMetrics("mobile");
-  const rates = defaults.filter(metric => metric.label.endsWith("Rate"));
-  const legacyRates = rates.map(({ displaySuffix, ...metric }) => metric);
+  const errorRate = defaults.find(metric => metric.label === "Error Rate");
+  const crashRate = defaults.find(metric => metric.label === "Crash Rate");
+  const legacyRates = defaults.filter(metric => metric.label.endsWith("Rate")).map(({ displaySuffix, ...metric }) => metric);
   for (const metrics of [defaults, resolvePersonaHeatMetrics("mobile", legacyRates)]) {
-    for (const metric of metrics.filter(metric => metric.label.endsWith("Rate"))) {
-      const result = parseDqlHeatResult([{ value: [0.125, 3] }], metric);
-      assert.deepEqual(result.timeline, [0.125, 3]);
-      assert.equal(result.fmt(3), "3%");
-    }
+    const mobileErrorRate = metrics.find(metric => metric.label === "Error Rate");
+    const mobileCrashRate = metrics.find(metric => metric.label === "Crash Rate");
+    const errorResult = parseDqlHeatResult([{ value: [0.125, 3] }], mobileErrorRate);
+    assert.deepEqual(errorResult.timeline, [0.125, 3]);
+    assert.equal(errorResult.fmt(0.125), "0.13/1k active session-min");
+    assert.equal(errorResult.fmt(3), "3/1k active session-min");
+    assert.equal(parseDqlHeatResult([{ value: [0.125, 3] }], mobileCrashRate).fmt(3), "3%");
   }
-  const overridden = resolvePersonaHeatMetrics("mobile", [{ ...rates[0], displaySuffix: "" }]);
-  assert.equal(parseDqlHeatResult([{ value: [1, 3] }], overridden.find(metric => metric.label === rates[0].label)).fmt(3), "3.00%");
+  assert.deepEqual(parseDqlHeatResult([{ value: [null, 0.125] }], errorRate).timeline, [0, 0.125]);
+  const overridden = resolvePersonaHeatMetrics("mobile", [{ ...errorRate, displaySuffix: "" }]);
+  assert.equal(parseDqlHeatResult([{ value: [1, 3] }], overridden.find(metric => metric.label === "Error Rate")).fmt(3), "3");
 });
 
-test("Mobile Error Rate uses error events and remains scoped to the selected mobile app", () => {
+test("Mobile Error Rate normalizes non-crash errors by active sessions and remains scoped to the selected mobile app", () => {
   const { buildDqlHeatQuery, buildDqlDrilldownQuery, buildDqlDetailQuery, scopeMobileMetrics } = require("./queries.ts");
   const metric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === "Error Rate");
-  const scoped = scopeMobileMetrics([metric], "Example App").metrics[0];
+  const result = scopeMobileMetrics([metric], "Example App");
+  assert.deepEqual(result.unavailable, []);
+  const scoped = result.metrics[0];
   const from = '"2026-12-18T10:00:00Z"';
   const to = '"2026-12-18T11:00:00Z"';
   const queries = [
@@ -773,13 +790,56 @@ test("Mobile Error Rate uses error events and remains scoped to the selected mob
     buildDqlDetailQuery(scoped.drilldownHistoryQuery, "Example App", from, to, "5m", scoped),
     buildDqlDetailQuery(scoped.drilldownDimensionQuery, "Example App", from, to, undefined, scoped),
   ];
-  for (const query of queries) {
-    assert.match(query, /fetch user\.events/);
-    assert.match(query, /dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Example App"/);
-    assert.doesNotMatch(query, /fetch user\.sessions|sessionRate|error\.count/);
+  for (const query of queries.slice(0, 3)) {
+    assert.match(query, /timeseries\s+\{\s*errors=sum\(dt\.frontend\.error\.count, rate:1m, default:0/);
+    assert.match(query, /activeSessions=avg\(dt\.frontend\.session\.active\.estimated_count, default:0/);
+    assert.match(query, /startsWith\(toString\(dt\.rum\.application\.entity\), "MOBILE_APPLICATION-"\)/);
+    assert.match(query, /error\.type != "crash"/);
+    assert.match(query, /dt\.rum\.user_type != "synthetic"/);
+    assert.match(query, /frontend\.name == "Example App"/);
+    assert.doesNotMatch(query, /\$\{appFilter\}|\$\{row\}/);
   }
-  assert.match(queries[0], /countIf\(characteristics\.has_error == true/);
-  assert.match(queries[0], /events=count\(default:0\)/);
+  assert.match(queries[0], /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
+  assert.match(queries[1], /if\(activeSessions > 0, errors \* 1000\.0 \/ activeSessions, else:0\.0\)/);
+  assert.match(queries[2], /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
+  assert.match(queries[0], /coalesce\(if\(.+\), 0\.0\)/);
+  const dimensions = queries[3];
+  assert.match(dimensions, /fetch user\.events/);
+  assert.match(dimensions, /dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Example App"/);
+  assert.match(dimensions, /characteristics\.has_error == true/);
+  assert.doesNotMatch(dimensions, /\$\{appFilter\}|\$\{row\}/);
+});
+
+test("saved legacy Mobile Error Rate queries migrate to active-session-normalized units and queries", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const defaultMetric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === "Error Rate");
+  const legacyEventRate = {
+    ...defaultMetric,
+    displaySuffix: "%",
+    dqlQuery: `fetch user.events, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"
+| makeTimeseries errors=countIf(characteristics.has_error == true, default:0), events=count(default:0), interval:\${interval}, nonempty:true
+| fieldsAdd value=iCollectArray(if(events[] > 0, toDouble(errors[]) * 100.0 / toDouble(events[]), else:0.0))`,
+    drilldownQuery: "old event percentage drilldown",
+    drilldownHistoryQuery: "old event percentage history",
+    drilldownDimensionQuery: "old event percentage dimensions",
+  };
+  const legacyPerMinute = {
+    ...defaultMetric,
+    displaySuffix: "/min",
+    dqlQuery: "timeseries value=sum(dt.frontend.error.count, rate:1m, default:0)",
+    drilldownQuery: "old per-minute drilldown",
+    drilldownHistoryQuery: "old per-minute history",
+    drilldownDimensionQuery: "old per-minute dimensions",
+  };
+  for (const legacy of [legacyEventRate, legacyPerMinute]) {
+    const resolved = resolvePersonaHeatMetrics("mobile", [legacy]).find(metric => metric.label === "Error Rate");
+    assert.equal(resolved.displaySuffix, "/1k active session-min");
+    assert.equal(resolved.dqlQuery, defaultMetric.dqlQuery);
+    assert.equal(resolved.drilldownQuery, defaultMetric.drilldownQuery);
+    assert.equal(resolved.drilldownHistoryQuery, defaultMetric.drilldownHistoryQuery);
+    assert.equal(resolved.drilldownDimensionQuery, defaultMetric.drilldownDimensionQuery);
+  }
 });
 
 test("Impact cohorts compare selected conversion dimensions and measured user-action duration groups", () => {

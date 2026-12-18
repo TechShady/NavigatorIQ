@@ -302,7 +302,7 @@ function HeatMetricRow({ metric, index, onChange, onRemove, digital, mobile }: {
             Single-source user.events queries default to frontend.name. An exact application filter in the query takes precedence over the optional value override; otherwise, the selected app or override is injected. Other single-source queries need a filter field.
           </div></>}
           {mobile && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 8 }}>
-            Mobile Experience DQL is restricted to mobile user.events or user.sessions. The selected app is matched against frontend.name; session queries expand frontend.name automatically.
+            Custom Mobile Experience DQL is restricted to mobile user.events or user.sessions. The built-in Error Rate normalizes non-crash dt.frontend.error.count per minute by average active sessions and reports errors per 1,000 active session-minutes. The selected app is matched against frontend.name; session queries expand frontend.name automatically.
           </div>}
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
             <label style={{ ...LABEL_STYLE, marginBottom: 0, whiteSpace: "nowrap" }}>Unit suffix</label>
@@ -892,7 +892,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                     <p style={{ margin: "4px 0 0", fontSize: 12, color: "rgba(255,255,255,0.45)" }}>
                       Configured here once, these metrics drive <strong style={{ color: "rgba(255,255,255,0.7)" }}>both</strong> the heat strip (Z-score per bucket) and the assessment panel (average over the full timeframe vs. the thresholds you set below).
                       {(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "digital" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Without an application filter, Digital uses RUM event data as a fallback when no Grail metrics return results.</span>}
-                      {(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "mobile" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Mobile app filters only include mobile RUM applications and scope supported metrics to mobile sessions/events.</span>}
+                      {(activePersonaDef.basePersonaId ?? activePersonaDef.id) === "mobile" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Mobile app filters only include mobile RUM applications and scope supported built-in and custom metrics accordingly.</span>}
                       {activePersona === "security" && <span style={{ color: "rgba(255,180,60,0.9)" }}> Security also uses attack event data as a fallback when no Grail metrics return results.</span>}
                     </p>
                   </div>

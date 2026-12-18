@@ -69,7 +69,24 @@ export function scopeDigitalMetrics(metrics: HeatMetricConfig[], appName: string
 }
 
 function supportsMobileFilter(query: string | undefined): boolean {
-  return supportsAppFilter(query) && /^\s*fetch\s+user\.(?:events|sessions)\b/i.test(query ?? "");
+  return isMobileFrontendErrorRateQuery(query)
+    || (supportsAppFilter(query) && /^\s*fetch\s+user\.(?:events|sessions)\b/i.test(query ?? ""));
+}
+
+function isMobileFrontendErrorRateQuery(query: string | undefined): boolean {
+  if (!query) return false;
+  const [command, ...pipeline] = query.trim().split(/\r?\n\s*\|\s*/);
+  const aggregation = /^\s*timeseries\s+\{\s*errors\s*=\s*sum\(\s*dt\.frontend\.error\.count\s*,\s*rate\s*:\s*1m\s*,\s*default\s*:\s*0(?:\s*,\s*scalar\s*:\s*true)?\s*,\s*filter\s*:\s*error\.type\s*!=\s*"crash"\s*\)\s*,\s*activeSessions\s*=\s*avg\(\s*dt\.frontend\.session\.active\.estimated_count\s*,\s*default\s*:\s*0(?:\s*,\s*scalar\s*:\s*true)?\s*\)\s*\}/i;
+  const mobileErrorFilter = /filter\s*:\s*\(\s*startsWith\s*\(\s*toString\s*\(\s*dt\.rum\.application\.entity\s*\)\s*,\s*"MOBILE_APPLICATION-"\s*\)\s+and\s+dt\.rum\.user_type\s*!=\s*"synthetic"\s+and\s+isNotNull\s*\(\s*dt\.rum\.user_type\s*\)\s+and\s+\$\{appFilter\}(?:\s+and\s+frontend\.name\s*==\s*(?:\$\{row\}|"(?:[^"\\]|\\.)*"))?\s*\)/i;
+  const normalizedValue = /^fieldsAdd\s+value\s*=\s*coalesce\s*\(\s*if\s*\(\s*activeSessions(?:\[\])?\s*>\s*0\s*,\s*errors(?:\[\])?\s*\*\s*1000\.0\s*\/\s*activeSessions(?:\[\])?\s*,\s*else\s*:\s*0\.0\s*\)\s*,\s*0\.0\s*\)$/i;
+  const supportedPipelines = /^(?:fields\s+displayName\s*=\s*frontend\.name\s*,\s*value|sort\s+value\s+desc|limit\s+50)$/i;
+  return aggregation.test(command) && mobileErrorFilter.test(command)
+    && pipeline.length > 0 && normalizedValue.test(pipeline[0].trim())
+    && pipeline.slice(1).every(part => supportedPipelines.test(part.trim()));
+}
+
+function supportsMetricAppFilter(query: string | undefined, metric: HeatMetricConfig): boolean {
+  return metric.appScopeType === "mobile" ? supportsMobileFilter(query) : supportsAppFilter(query);
 }
 
 function hasConflictingMobileTypeFilter(query: string): boolean {
@@ -122,6 +139,10 @@ function hasExplicitApplicationFilter(query: string, field: string, appName: str
 
 function applyMobileAppFilter(query: string, metric: HeatMetricConfig): string {
   if (!supportsMobileFilter(query)) throw new Error(`A mobile RUM query is required to scope ${metric.label}.`);
+  if (isMobileFrontendErrorRateQuery(query)) {
+    const appName = metric.appScope?.trim();
+    return query.replace(/\$\{appFilter\}/g, () => appName ? `frontend.name == ${JSON.stringify(appName)}` : "true");
+  }
   const source = /^\s*fetch\s+user\.(events|sessions)\b/i.exec(query)?.[1].toLowerCase();
   if (!source) throw new Error(`A mobile RUM query is required to scope ${metric.label}.`);
   const lines = query.split(/\r?\n/);
@@ -778,7 +799,7 @@ export function buildCustomHeatQuery(metrics: HeatMetricConfig[], from: string, 
 
 export function buildDqlHeatQuery(metric: HeatMetricConfig, from: string, to: string, interval: string): string {
   if (!metric.dqlQuery?.trim()) return "fetch logs | limit 0";
-  if (metric.appScope && !supportsAppFilter(metric.dqlQuery)) throw new Error(`A pre-aggregation application filter is required for ${metric.label}.`);
+  if ((metric.appScope || metric.appScopeType === "mobile") && !supportsMetricAppFilter(metric.dqlQuery, metric)) throw new Error(`A pre-aggregation application filter is required for ${metric.label}.`);
   // 1. Substitute any placeholders the user included
   let query = metric.dqlQuery
     .replace(/\$\{from\}/g, from)
@@ -993,7 +1014,7 @@ export function buildDqlDrilldownQuery(metric: HeatMetricConfig, from: string, t
 | fields displayName=concat(frontend.name, " / ", coalesce(error.type, "Unknown")), value, frontend.name, error.type
 | sort value desc`;
   if (metric.drilldownQuery?.trim()) {
-    if (metric.appScope && !supportsAppFilter(metric.drilldownQuery)) return undefined;
+    if ((metric.appScope || metric.appScopeType === "mobile") && !supportsMetricAppFilter(metric.drilldownQuery, metric)) return undefined;
     return buildDqlHeatQuery({ ...metric, dqlQuery: metric.drilldownQuery }, from, to, interval);
   }
 
@@ -1045,7 +1066,7 @@ export function buildDqlDetailQuery(template: string, row: string, from: string,
   for (const name of required) {
     if (!template.includes(`\${${name}}`)) throw new Error(`Detail DQL must include \${${name}}.`);
   }
-  if (metric?.appScope && !supportsAppFilter(template)) throw new Error("The detail query requires an application filter.");
+  if (metric && (metric.appScope || metric.appScopeType === "mobile") && !supportsMetricAppFilter(template, metric)) throw new Error("The detail query requires an application filter.");
   const query = template.replace(/\$\{(row|from|to|interval)\}/g, (_, key: string) => {
     if (key === "row") return JSON.stringify(row);
     if (key === "from") return from;
