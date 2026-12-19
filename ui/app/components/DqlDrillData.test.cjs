@@ -58,3 +58,36 @@ test("detail queries retain a segment and variable snapshot across later request
   assert.deepEqual(requests[1].body.filterSegments, segments);
   assert.equal("filterSegments" in requests[3].body, false);
 });
+
+test("30-day normalized error history runs as bounded daily queries", async () => {
+  const filename = path.join(__dirname, "DqlDrillData.ts");
+  const loaded = new Module(filename, module);
+  loaded.filename = filename;
+  const queries = [];
+  loaded.require = id => id === "@dynatrace-sdk/client-query" ? {
+    queryExecutionClient: { queryExecute: async ({ body: { query } }) => {
+      queries.push(query);
+      const from = JSON.parse(query.match(/from:("[^"]+")/)[1]);
+      const to = JSON.parse(query.match(/to:("[^"]+")/)[1]);
+      return { state: "SUCCEEDED", result: { records: [{
+        timeframe: { start: from, end: to },
+        value: Array((Date.parse(to) - Date.parse(from)) / 3600000).fill(0.25),
+      }] } };
+    } },
+  } : id === "./HistoryChunkRetry" ? require("./HistoryChunkRetry.ts") : require(path.resolve(__dirname, `${id}.ts`));
+  loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, filename);
+  const metric = require("../constants.ts").DEFAULT_HEAT_METRICS.digital.find(item => item.label === "Errors per Active Session-Minute");
+  const end = Date.parse("2026-12-19T12:00:00Z");
+  const history = await loaded.exports.getDqlHistory({
+    metric, row: "EasyTrade", mobileSession: false,
+    from: JSON.stringify(new Date(end - 30 * 86400000).toISOString()),
+    to: JSON.stringify(new Date(end).toISOString()),
+  }, 30, 60);
+  assert.equal(queries.length, 30);
+  assert.ok(queries.every(query => !query.includes("| append [")));
+  assert.ok(queries.every(query => (Date.parse(JSON.parse(query.match(/to:("[^"]+")/)[1])) - Date.parse(JSON.parse(query.match(/from:("[^"]+")/)[1]))) <= 86400000));
+  assert.equal(history.values.length, 720);
+  assert.ok(history.values.every(value => value === 0.25));
+});

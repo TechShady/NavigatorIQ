@@ -1,5 +1,5 @@
 import type { HeatMetricConfig } from "../types";
-import { buildDqlDetailQuery, buildDqlHeatQuery, buildFrontendHistoryQuery, dqlHistoryChunks, followTheRedDimensions } from "../queries";
+import { buildDqlDetailQuery, buildDqlHeatQuery, buildFrontendHistoryQuery, dqlHistoryChunks, followTheRedDimensions, isFrontendSessionErrorRateQuery } from "../queries";
 import { executeDetailQuery } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
 import { parseDeepDiveChunk } from "../deepDiveAnalysis";
@@ -78,14 +78,18 @@ export async function fetchDeepDiveSeriesRange(
         const records = await execute(built.query, true);
         return { records, scope: built.scope, chunk };
       };
+      const rateHistory = isFrontendSessionErrorRateQuery(metric.dqlQuery);
+      const metricChunks = rateHistory
+        ? dqlHistoryChunks(startMs, endMs, bucketMs, Math.max(1, Math.floor(86400000 / bucketMs)))
+        : chunks;
       const chunkResults: Awaited<ReturnType<typeof fetchChunk>>[] = [];
-      if (serialChunks) {
-        for (const chunk of chunks) {
+      if (serialChunks || rateHistory) {
+        for (const chunk of metricChunks) {
           if (adaptiveScanLimit) chunkResults.push(...await fetchAdaptiveHistoryChunk(chunk, bucketMs, fetchChunk, shouldContinue));
           else chunkResults.push(await fetchChunk(chunk));
         }
       } else {
-        chunkResults.push(...await Promise.all(chunks.map(fetchChunk)));
+        chunkResults.push(...await Promise.all(metricChunks.map(fetchChunk)));
       }
 
       // Merge results in order and preserve scope

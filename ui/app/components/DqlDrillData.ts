@@ -59,7 +59,8 @@ export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes:
   const endMs = Math.floor(delayedEnd / bucketMs) * bucketMs;
   const startMs = endMs - days * 86400000;
   const values: number[] = [];
-  for (const { startMs: chunkStart, endMs: chunkEnd } of dqlHistoryChunks(startMs, endMs, bucketMs)) {
+  const maxBuckets = isFrontendSessionErrorRateQuery(ctx.metric.dqlQuery) ? Math.max(1, Math.floor(86400000 / bucketMs)) : 1400;
+  for (const { startMs: chunkStart, endMs: chunkEnd } of dqlHistoryChunks(startMs, endMs, bucketMs, maxBuckets)) {
     const from = JSON.stringify(new Date(chunkStart).toISOString());
     const to = JSON.stringify(new Date(chunkEnd).toISOString());
     const interval = `${minutes}m`;

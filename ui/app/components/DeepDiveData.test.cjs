@@ -42,6 +42,25 @@ test("chunked history consistently uses the supplied scoped executor", async () 
   assert.equal(result.series[0].values.length, 72);
 });
 
+test("30-day normalized error Deep Dive uses bounded daily queries, not a large append pipeline", async () => {
+  const calls = [];
+  const { fetchDeepDiveSeriesRange } = dataWithQuery(async query => {
+    calls.push(query);
+    const from = JSON.parse(query.match(/from:("[^"]+")/)[1]);
+    const to = JSON.parse(query.match(/to:("[^"]+")/)[1]);
+    return [{ timeframe: { start: from, end: to }, value: Array((Date.parse(to) - Date.parse(from)) / bucketMs).fill(0.25) }];
+  });
+  const metric = require("../constants.ts").DEFAULT_HEAT_METRICS.digital.find(item => item.label === "Errors per Active Session-Minute");
+  const row = { label: "EasyTrade", row: "EasyTrade", dimensions: "frontend.name" };
+  const result = await fetchDeepDiveSeriesRange([metric], row, startMs, endMs, bucketMs);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.series[0].values.length, 720);
+  assert.equal(calls.length, 30);
+  assert.ok(calls.every(query => !query.includes("| append [")));
+  assert.ok(calls.every(query => (Date.parse(JSON.parse(query.match(/to:("[^"]+")/)[1])) - Date.parse(JSON.parse(query.match(/from:("[^"]+")/)[1]))) <= 86400000));
+  assert.ok(result.series[0].values.every(value => value === 0.25));
+});
+
 test("saved watchpoint history queries only the requested post-save range and scope", async () => {
   const calls = [];
   const { fetchDeepDiveSeriesRange } = dataWithQuery(async (query, complete) => {
