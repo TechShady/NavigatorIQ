@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
 import { formatObservedConversionValue } from "../conversionValue";
+import { AnalysisWindowControl } from "./AnalysisWindowControl";
 
 export interface DimSlice { name: string; value: number; avg?: number; unit?: string; numerator?: number; denominator?: number; estimatedValue?: number; estimatedValueCurrency?: string; }
 
@@ -10,8 +11,9 @@ export interface DimensionModalProps {
   label: string;
   color?: string;
   onClose: () => void;
-  fetchGeo?: (pct: string) => Promise<DimSlice[]>;
-  fetchBrowser?: (pct: string) => Promise<DimSlice[]>;
+  fetchGeo?: (pct: string, days: number) => Promise<DimSlice[]>;
+  fetchBrowser?: (pct: string, days: number) => Promise<DimSlice[]>;
+  configurableAnalysis?: boolean;
   strictData?: boolean;
   description?: string;
   firstTitle?: string;
@@ -190,7 +192,8 @@ function exportDimensionPdf(label: string, geoData: DimSlice[], browserData: Dim
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, strictData = false, description, firstTitle = "GEO breakdown (country)", secondTitle = "Browser breakdown", displayMode = "pie", formatValue, showValues = false, showPercentileSelector = !strictData }: DimensionModalProps) {
+export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, strictData = false, description, firstTitle = "GEO breakdown (country)", secondTitle = "Browser breakdown", displayMode = "pie", formatValue, showValues = false, showPercentileSelector = !strictData, configurableAnalysis = false }: DimensionModalProps) {
+  const [days, setDays] = useState(30);
   const [geoData, setGeoData]         = useState<DimSlice[]>([]);
   const [browserData, setBrowserData] = useState<DimSlice[]>([]);
   const [loading, setLoading]         = useState(true);
@@ -224,8 +227,8 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
     setLoading(true);
     setError(null);
     Promise.all([
-      fetchGeoRef.current     ? fetchGeoRef.current(selectedPct)     : Promise.resolve(strictData ? [] : DEFAULT_GEO),
-      fetchBrowserRef.current ? fetchBrowserRef.current(selectedPct) : Promise.resolve(strictData ? [] : DEFAULT_BROWSER),
+      fetchGeoRef.current     ? fetchGeoRef.current(selectedPct, days)     : Promise.resolve(strictData ? [] : DEFAULT_GEO),
+      fetchBrowserRef.current ? fetchBrowserRef.current(selectedPct, days) : Promise.resolve(strictData ? [] : DEFAULT_BROWSER),
     ])
       .then(([geo, browser]) => {
         if (!active) return;
@@ -235,7 +238,7 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
       .catch((err: unknown) => { if (active) { if (strictData) setError(err instanceof Error ? err.message : String(err)); else { setGeoData(DEFAULT_GEO); setBrowserData(DEFAULT_BROWSER); } } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [selectedPct, strictData]);
+  }, [selectedPct, strictData, days]);
 
   return createPortal(
     <PopupWindow ref={dmContRef} style={{
@@ -254,10 +257,11 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
           </div>
           <div style={{ fontSize: 11, opacity: 0.4, marginTop: 3 }}>
             <span style={{ color: color ?? "#4589FF", fontWeight: 700 }}>{label}</span>
-            &ensp;&middot;&ensp;{description ?? (strictData ? "Country & operating system · selected timeframe" : "Geographic & Browser distribution · last 7 days")}
+            &ensp;&middot;&ensp;{description ?? (strictData ? "Country & operating system" : "Geographic & Browser distribution")}{configurableAnalysis ? ` · ${days} days` : ""}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {configurableAnalysis && <AnalysisWindowControl days={days} onChange={setDays} />}
           {/* Percentile selector */}
           {showPercentileSelector && <div style={{ display: "flex", gap: 3, background: "rgba(255,255,255,0.06)", borderRadius: 8, padding: 3 }}>
             {PCT_OPTIONS.map(p => (

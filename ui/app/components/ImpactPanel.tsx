@@ -11,6 +11,8 @@ import { priorityForMetric } from "../impactAnalysis";
 import type { ServiceCallEvidence, ServiceTrafficEvidence } from "../impactAnalysis";
 import { PopupCloseButton, PopupWindow } from "./PopupWindow";
 import { ImpactHopAnalysis } from "./ImpactHopAnalysis";
+import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
+import { makeDqlMetricFmt } from "../queries";
 
 const priorityColors = { critical: "#F87171", warning: "#FBBF24", normal: "#34D399", unrated: "#94A3B8" } as const;
 const hopColors = ["#F59E0B", "#3B82F6", "#34D399", "#EC4899", "#A78BFA", "#F97316"] as const;
@@ -203,7 +205,7 @@ function CohortCard({ target, data, aovMetric }: { target: ImpactTarget; data: I
   const cohorts = data.cohorts.data;
   const summary = cohortSummary(cohorts);
   const loss = aovMetric ? estimateCohortLostRevenue(cohorts.affectedSessions, cohorts.affectedConverted, cohorts.baselineSessions, cohorts.baselineConverted, aovMetric) : undefined;
-  const observed = target.conversionCounts ? estimateObservedConversionValue(target.conversionCounts.converted, target.metric) : undefined;
+  const observed = target.conversionCounts ? estimateObservedConversionValue(cohorts.affectedConverted, target.metric) : undefined;
   const rate = (value: number | null) => value === null ? "unavailable" : `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
   const errorPage = isFrontendErrorMetric(target) && target.dimensionField === "page.name";
   const errorApp = isFrontendErrorMetric(target) && target.dimensionField === "frontend.name";
@@ -214,7 +216,7 @@ function CohortCard({ target, data, aovMetric }: { target: ImpactTarget; data: I
     { label: baselineLabel, amount: summary.baselineRate, valueText: rate(summary.baselineRate), detail: `${countText(cohorts.baselineConverted)} of ${countText(cohorts.baselineSessions)} converted`, color: "#60A5FA" },
   ];
   const revenueItems: ComparisonBarItem[] = [
-    ...(target.conversionCounts ? [{ label: "Observed conversion value", amount: observed?.amount ?? null, valueText: observed ? formatConversionValueEstimate(observed) : "Unavailable", detail: `${countText(target.conversionCounts.converted)} observed conversions`, color: "#34D399" }] : []),
+    ...(target.conversionCounts ? [{ label: "Observed conversion value", amount: observed?.amount ?? null, valueText: observed ? formatConversionValueEstimate(observed) : "Unavailable", detail: `${countText(cohorts.affectedConverted)} observed conversions`, color: "#34D399" }] : []),
     ...(aovMetric ? [{ label: "Estimated lost revenue", amount: loss?.value.amount ?? null, valueText: loss ? formatConversionValueEstimate(loss.value) : "Unavailable", detail: loss ? `${countText(loss.lostConversions)} estimated conversions below comparison rate` : "No measurable conversion-rate deficit", color: "#FBBF24" }] : []),
   ];
   const maxRevenue = Math.max(0, ...revenueItems.map(item => item.amount ?? 0));
@@ -236,7 +238,9 @@ function CohortCard({ target, data, aovMetric }: { target: ImpactTarget; data: I
   </Card>;
 }
 
-export function ImpactPanel({ context, onClose }: { context: ImpactTarget; onClose: () => void }) {
+export function ImpactPanel({ context: selectedContext, onClose }: { context: ImpactTarget; onClose: () => void }) {
+  const [days, setDays] = useState(30);
+  const context = useMemo(() => ({ ...selectedContext, ...analysisWindow(selectedContext.to, days) }), [selectedContext, days]);
   const execute = useDetailQuery();
   const [data, setData] = useState<ImpactData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -323,6 +327,7 @@ export function ImpactPanel({ context, onClose }: { context: ImpactTarget; onClo
             <div style={{ fontSize: 17, fontWeight: 700, color: "#fff" }}>Impact</div>
             <div style={{ color: "rgba(255,255,255,0.62)", overflowWrap: "anywhere" }}>{context.row}</div>
             <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 11 }}>{context.metric.label} · {context.from.replace(/^"|"$/g, "")} to {context.to.replace(/^"|"$/g, "")}</div>
+            <AnalysisWindowControl days={days} onChange={setDays} />
           </div>
           <div style={{ display: "flex", gap: 6 }}>
             <button type="button" onClick={exportPdf} disabled={loading} aria-label="Export Impact as PDF" title="Open a printable Impact report" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.5 : 1, fontSize: 12, fontWeight: 600 }}>📄 PDF</button>
@@ -331,7 +336,7 @@ export function ImpactPanel({ context, onClose }: { context: ImpactTarget; onClo
         </div>
         <div ref={reportRef} style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 9, paddingRight: 4 }}>
           <Card title="Priority and signal">
-            <div>Priority: <strong style={{ color: priorityColors[priority] }}>{priority === "unrated" ? "Not rated" : priority}</strong>{context.value !== undefined ? ` · ${context.metric.label}: ${context.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : ""}</div>
+            <div>Selected-range priority: <strong style={{ color: priorityColors[priority] }}>{priority === "unrated" ? "Not rated" : priority}</strong>{context.value !== undefined ? ` · ${context.metric.label}: ${makeDqlMetricFmt(context.metric)(context.value)}` : ""}</div>
             {priority === "unrated"
               ? <div>Configure distinct warning and critical thresholds to classify this metric.</div>
               : <div>Priority is based on this metric's configured warning and critical thresholds; user/entity counts and revenue evidence are shown separately below.</div>}

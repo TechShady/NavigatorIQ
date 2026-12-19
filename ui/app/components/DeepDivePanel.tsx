@@ -18,6 +18,7 @@ import { SaveWatchpointButton } from "./SaveWatchpointButton";
 import { useWatchpoints } from "./WatchpointContext";
 import { investigationKey } from "../investigateNext";
 import type { InvestigationHistory } from "../investigateNext";
+import { AnalysisWindowControl } from "./AnalysisWindowControl";
 
 export interface DeepDiveCandidate {
   metric: HeatMetricConfig;
@@ -36,6 +37,7 @@ interface Props {
   riskZ: number;
   lookback: number;
   analysisDays?: number;
+  configurableAnalysis?: boolean;
   showAllBucketPatterns?: boolean;
   onClose: () => void;
 }
@@ -78,7 +80,9 @@ function Indicators({ indicators, bucketMs }: { indicators: LeadingIndicator[]; 
   ))}</ul>;
 }
 
-export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, showAllBucketPatterns = false, onClose }: Props) {
+export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays: initialAnalysisDays, configurableAnalysis = false, showAllBucketPatterns = false, onClose }: Props) {
+  const [chosenDays, setChosenDays] = useState(30);
+  const analysisDays = configurableAnalysis ? chosenDays : initialAnalysisDays;
   const execute = useDetailQuery();
   const watchpointContext = useWatchpoints();
   const recordInvestigation = watchpointContext?.recordInvestigation;
@@ -232,7 +236,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
     <div style={{ position: "fixed", inset: 0, zIndex: 100020, background: "rgba(0,0,0,0.65)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18 }}>
       <PopupWindow style={{ background: "#14182e", border: "1px solid rgba(69,137,255,0.35)", borderRadius: 12, color: "#e8eeff", width: 1600, maxWidth: "95vw", maxHeight: "90vh", boxSizing: "border-box", overflowY: "auto", display: "flex", flexDirection: "column", padding: 20, fontSize: 24 }}>
         <div data-popup-drag-handle style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-          <div><strong style={{ fontSize: 34 }}>Deep Dive</strong><div style={{ fontSize: 24, opacity: 0.6 }}>{mode === "patterns" ? "All-Bucket Patterns · persona-wide" : <>{candidate?.metric.label ?? "No spike selected"}{currentResult?.target ? ` · ${currentResult.target.label}` : " · persona-wide"}</>}</div></div>
+          <div><strong style={{ fontSize: 34 }}>Deep Dive</strong><div style={{ fontSize: 24, opacity: 0.6 }}>{mode === "patterns" ? "All-Bucket Patterns · persona-wide" : <>{candidate?.metric.label ?? "No spike selected"}{currentResult?.target ? ` · ${currentResult.target.label}` : " · persona-wide"}</>}</div>{configurableAnalysis && <AnalysisWindowControl days={chosenDays} onChange={setChosenDays} />}</div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button type="button" onClick={exportPdf} disabled={mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult} title="Open a printable Deep Dive report" aria-label="Export Deep Dive as PDF" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? "not-allowed" : "pointer", opacity: (mode === "patterns" ? patternsLoading || !currentPatterns : loading || !currentResult) ? 0.5 : 1, fontSize: 24, fontWeight: 600 }}>📄 PDF</button>
             <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 40 }}>×</PopupCloseButton>

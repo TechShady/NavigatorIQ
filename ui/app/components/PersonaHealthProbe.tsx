@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { AllQueryResults, GlobalSettings, HeatMetricConfig, PersonaId, ThresholdConfig, TimeframeInfo } from "../types";
 import { computeAssessment } from "../intelligence";
-import { buildCustomHeatQuery, buildDqlHeatQuery, parseCustomHeat, parseDqlHeatResult } from "../queries";
+import { buildCustomHeatQuery, buildDqlHeatQuery, isFrontendSessionErrorRateQuery, parseCustomHeat, parseDqlHeatResult } from "../queries";
 
 type Records = Record<string, unknown>[];
 type QueryStatus = { state: "ready"; records: Records } | { state: "loading" } | { state: "error"; message: string };
@@ -70,6 +70,8 @@ export function PersonaHealthProbe({ id, behavior, generation, metrics, unavaila
       const result = results[index + (hasStandard ? 1 : 0)];
       return result?.state === "ready" ? parseDqlHeatResult(result.records, metric) : null;
     });
+    const missingIndex = dql.findIndex((metric, index) => metric === null && isFrontendSessionErrorRateQuery(dqlMetrics[index].dqlQuery));
+    if (missingIndex !== -1) return { state: "error", message: `${dqlMetrics[missingIndex].label} returned no usable timeline for this timeframe.` };
     const customMetrics = [...standard, ...dql.filter((metric) => metric !== null)];
     if ((!fallbackAvailable || metrics.some(metric => metric.appScope)) && !customMetrics.some(metric => metric.timeline.length > 1)) return { state: "error", message: "Application-scoped assessment data is unavailable." };
     const assessment = computeAssessment(current, previous, behavior, thresholds, timeframe, customMetrics.length ? customMetrics : undefined, metrics, healthScoreThresholds);

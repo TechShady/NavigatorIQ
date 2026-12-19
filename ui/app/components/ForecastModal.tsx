@@ -360,6 +360,7 @@ function datapointLabel(minutes: number): string {
 }
 
 function formatAxisValue(v: number, suffix = ""): string {
+  if (suffix === "/active session-min") return `${new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false }).format(v)}${suffix}`;
   let formatted: string;
   if (v >= 1_000_000) formatted = `${(v / 1_000_000).toFixed(1)}M`;
   else if (v >= 1_000) formatted = `${(v / 1_000).toFixed(1)}k`;

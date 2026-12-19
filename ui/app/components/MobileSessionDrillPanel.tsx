@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useDql } from "@dynatrace-sdk/react-hooks";
-import { aggregateDqlDimensions, buildMobileErrorDetailQuery, buildMobileSessionDetailQuery, makeMetricFmt, mobileSessionHistoryWindow, parseMobileSessionHistory } from "../queries";
+import { aggregateDqlDimensions, buildMobileErrorDetailQuery, buildMobileSessionDetailQuery, makeDqlMetricFmt, makeMetricFmt, mobileSessionHistoryWindow, parseMobileSessionHistory } from "../queries";
+import { AnalysisWindowControl } from "./AnalysisWindowControl";
 import { linearForecast } from "./ForecastModal";
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import { getDqlDimensions, getDqlHistory, usesMobileSessionRows } from "./DqlDrillData";
@@ -189,21 +190,23 @@ function DrillSegments({ context }: { context: DqlDrillContext }) {
   }
 }
 
-function DetailedHistory({ type, context, personaLabel }: { type: MobileSessionDrill; context: DqlDrillContext; personaLabel: string }) {
+function DetailedHistory({ type, context, personaLabel, days }: { type: MobileSessionDrill; context: DqlDrillContext; personaLabel: string; days: number }) {
   const execute = useDetailQuery();
   const [history, setHistory] = useState<Awaited<ReturnType<typeof getDqlHistory>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    getDqlHistory(context, 7, 60, execute).then(result => { if (active) setHistory(result); })
+    setHistory(null);
+    setError(null);
+    getDqlHistory(context, days, 60, execute).then(result => { if (active) setHistory(result); })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); });
     return () => { active = false; };
-  }, [context, execute]);
+  }, [context, execute, days]);
   if (error) return <div role="alert">{error}</div>;
   if (!history) return <div role="status">Loading hourly history…</div>;
   const { values, startMs, endMs, bucketMs } = history;
   const stats = summarizeDrillHistory(values);
-  const fmt = makeMetricFmt(context.metric.displayUnit);
+  const fmt = makeDqlMetricFmt(context.metric);
   const maximum = Math.max(1, stats.upper, values[stats.peak]);
   const x = (index: number) => 4 + 592 * index / (values.length - 1);
   const y = (value: number) => 96 - 92 * value / maximum;
@@ -245,6 +248,7 @@ function DetailedHistory({ type, context, personaLabel }: { type: MobileSessionD
 }
 
 export function MobileSessionDrillPanel({ type, frontend, errorType, from, to, onClose, context, personaLabel = "NavigatorIQ" }: { type: MobileSessionDrill; frontend: string; errorType?: string | null; from: string; to: string; onClose: () => void; context?: DqlDrillContext; personaLabel?: string }) {
+  const [days, setDays] = useState(30);
   const [pos, setPos] = useState(() => ({ x: Math.max(12, window.innerWidth / 2 - 280), y: Math.max(12, window.innerHeight * 0.1) }));
   const content = useRef<HTMLDivElement>(null);
   const onDragStart = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -285,8 +289,9 @@ export function MobileSessionDrillPanel({ type, frontend, errorType, from, to, o
           <PopupCloseButton onClick={onClose} style={{ background: "rgba(128,128,128,0.2)", border: "1px solid rgba(128,128,128,0.3)", borderRadius: 6, color: "#fff", padding: "4px 10px", cursor: "pointer", fontSize: 13 }}>✕</PopupCloseButton></div>
         </div>
         <div ref={content}>
+          {context && (type === "diagnose" || type === "baseline" || type === "anomaly") && <AnalysisWindowControl days={days} onChange={setDays} />}
           {context && (type === "diagnose" || type === "baseline" || type === "anomaly") ? <>
-                <DetailedHistory type={type} context={context} personaLabel={personaLabel} />
+                <DetailedHistory type={type} context={context} personaLabel={personaLabel} days={days} />
                 {type === "diagnose" && (context.mobileSession || context.errorFrontend || context.metric.drilldownDimensionQuery?.trim()) && <DrillSegments context={context} />}
               </>
             : type === "impact" && context && !usesMobileSessionRows(context) && !context.errorFrontend ?

@@ -2,7 +2,7 @@ import { queryExecutionClient } from "@dynatrace-sdk/client-query";
 import type { FilterSegments } from "@dynatrace-sdk/client-query";
 import type { HeatMetricConfig } from "../types";
 import { DEFAULT_HEAT_METRICS } from "../constants";
-import { buildDqlDetailQuery, buildMobileErrorDetailQuery, buildMobileSessionDetailQuery, dqlHistoryChunks, parseDqlHistory, parseMetricTimeline, resolveDqlTimeframeEnd } from "../queries";
+import { buildDqlDetailQuery, buildMobileErrorDetailQuery, buildMobileSessionDetailQuery, dqlHistoryChunks, isFrontendSessionErrorRateQuery, parseDqlHistory, parseMetricTimeline, resolveDqlTimeframeEnd } from "../queries";
 import { HistoryScanLimitError, isScanLimitNotification } from "./HistoryChunkRetry";
 
 export interface DqlDrillContext {
@@ -55,7 +55,7 @@ export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes:
   const bucketMs = minutes * 60000;
   const now = Date.now();
   const selectedEnd = resolveDqlTimeframeEnd(ctx.to, now);
-  const delayedEnd = usesMobileSessionRows(ctx) ? Math.min(selectedEnd, now - 2 * 3600000) : selectedEnd;
+  const delayedEnd = usesMobileSessionRows(ctx) && !isFrontendSessionErrorRateQuery(ctx.metric.dqlQuery) ? Math.min(selectedEnd, now - 2 * 3600000) : selectedEnd;
   const endMs = Math.floor(delayedEnd / bucketMs) * bucketMs;
   const startMs = endMs - days * 86400000;
   const values: number[] = [];

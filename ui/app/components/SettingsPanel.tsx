@@ -302,7 +302,7 @@ function HeatMetricRow({ metric, index, onChange, onRemove, digital, mobile }: {
             Single-source user.events queries default to frontend.name. An exact application filter in the query takes precedence over the optional value override; otherwise, the selected app or override is injected. Other single-source queries need a filter field.
           </div></>}
           {mobile && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 8 }}>
-            Custom Mobile Experience DQL is restricted to mobile user.events or user.sessions. The built-in Error Rate normalizes non-crash dt.frontend.error.count per minute by average active sessions and reports errors per 1,000 active session-minutes. The selected app is matched against frontend.name; session queries expand frontend.name automatically.
+            Custom Mobile Experience DQL is restricted to mobile user.events or user.sessions. The built-in Errors per Active Session-Minute uses non-crash frontend errors and estimated active sessions. The selected app is matched against frontend.name; session queries expand frontend.name automatically.
           </div>}
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
             <label style={{ ...LABEL_STYLE, marginBottom: 0, whiteSpace: "nowrap" }}>Unit suffix</label>
@@ -675,7 +675,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
       settings: {
         appLinks: saved?.appLinks ?? DEFAULT_APP_LINKS[persona.id] ?? [],
         thresholds: saved?.thresholds ?? {},
-        heatMetrics: resolvePersonaHeatMetrics(persona.id, saved?.heatMetrics),
+        heatMetrics: resolvePersonaHeatMetrics(persona.id, saved?.heatMetrics, persona.basePersonaId),
         appName: saved?.appName,
       },
     };
@@ -723,12 +723,12 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
     const shared = clonePersonaSettings({
       appLinks: sharedSource?.appLinks ?? defaults.appLinks,
       thresholds: sharedSource?.thresholds ?? defaults.thresholds,
-      heatMetrics: resolvePersonaHeatMetrics(persona.id, sharedSource?.heatMetrics),
+      heatMetrics: resolvePersonaHeatMetrics(persona.id, sharedSource?.heatMetrics, basePersonaId),
     });
     const personal = clonePersonaSettings({
       appLinks: personalSource?.appLinks ?? shared.appLinks,
       thresholds: personalSource?.thresholds ?? shared.thresholds,
-      heatMetrics: resolvePersonaHeatMetrics(persona.id, personalSource?.heatMetrics ?? shared.heatMetrics),
+      heatMetrics: resolvePersonaHeatMetrics(persona.id, personalSource?.heatMetrics ?? shared.heatMetrics, basePersonaId),
       appName: personalSource?.appName,
     });
     const def = { ...persona, id, label: `${persona.label} (copy)`, basePersonaId };
@@ -764,7 +764,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
   };
 
   const getPersonaHeatMetrics = (personaId: PersonaId): HeatMetricConfig[] =>
-    resolvePersonaHeatMetrics(personaId, draft.personas[personaId]?.heatMetrics);
+    resolvePersonaHeatMetrics(personaId, draft.personas[personaId]?.heatMetrics, draft.customPersonas?.find(persona => persona.id === personaId)?.basePersonaId);
 
   const updatePersonaHeatMetrics = (personaId: PersonaId, metrics: HeatMetricConfig[]) => {
     setDraft((prev) => ({

@@ -2,6 +2,7 @@ import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React from "react";
 import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
+import { AnalysisWindowControl } from "./AnalysisWindowControl";
 
 // ─── Types & Constants ────────────────────────────────────────────────────────
 
@@ -33,6 +34,7 @@ const LEVELS: { key: LevelKey; label: string; color: string; tip: string }[] = [
 ];
 
 function formatVal(val: number, unit?: string): string {
+  if (unit === "/active session-min") return `${new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false }).format(val)}${unit}`;
   if (unit === "ms") return val >= 1000 ? `${(val / 1000).toFixed(2)} s` : `${val.toFixed(0)} ms`;
   if (unit === "s") return val >= 1 ? `${val.toFixed(2)} s` : `${(val * 1000).toFixed(0)} ms`;
   if (unit === "%") return `${val.toFixed(1)}%`;
@@ -58,6 +60,7 @@ function buildGrid(values: number[], bucketMs: number, startMs = Date.now() - va
   const sums = Array.from({ length: 7 }, () => new Array(24).fill(0));
   const cnts = Array.from({ length: 7 }, () => new Array(24).fill(0));
   for (let i = 0; i < values.length; i++) {
+    if (!Number.isFinite(values[i])) continue;
     const d = new Date(startMs + i * bucketMs);
     sums[d.getDay()][d.getHours()] += values[i];
     cnts[d.getDay()][d.getHours()]++;
@@ -184,7 +187,7 @@ function analyzeGrid(grid: (number | null)[][], label: string, unit?: string, ne
 
 // ─── PDF Export ───────────────────────────────────────────────────────────────
 
-function exportKpiHeatmapPdf(grid: (number | null)[][], zGrid: (number | null)[][], analysis: HeatAnalysis, label: string, unit?: string, neutral = false) {
+function exportKpiHeatmapPdf(grid: (number | null)[][], zGrid: (number | null)[][], analysis: HeatAnalysis, label: string, unit?: string, neutral = false, days = 30) {
   const ts = new Date().toLocaleString();
   const safeLabel = escapeHtml(label);
   const cellTd = (dow: number, h: number) => {
@@ -205,7 +208,7 @@ function exportKpiHeatmapPdf(grid: (number | null)[][], zGrid: (number | null)[]
   table{border-collapse:separate;border-spacing:2px}
 </style></head><body>
 <h1>&#x1F4C5; ${safeLabel} Heatmap — NavigatorIQ</h1>
-<div style="font-size:11px;opacity:0.4;margin-bottom:18px">Generated ${ts} · 7-day view (Sun–Sat, 12am–11pm)</div>
+<div style="font-size:11px;opacity:0.4;margin-bottom:18px">Generated ${ts} · ${days}-day analysis (Sun–Sat, 12am–11pm)</div>
 <table>
   <tr><td style="width:34px"></td>${DAYS.map(d => `<td style="text-align:center;font-size:10px;font-weight:700;padding-bottom:4px;opacity:0.55">${d}</td>`).join("")}</tr>
   ${HOURS.map(h => `<tr><td style="width:34px;text-align:right;padding-right:5px;font-size:9px;opacity:0.45;white-space:nowrap">${fmtHour(h)}</td>${DAYS.map((_, d) => cellTd(d, h)).join("")}</tr>`).join("")}
@@ -242,6 +245,7 @@ function exportKpiHeatmapPdf(grid: (number | null)[][], zGrid: (number | null)[]
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, onClose, getRequeryData, neutralAnalysis = false }: KpiHeatmapPanelProps) {
+  const [days, setDays] = React.useState(30);
   const [values, setValues]               = React.useState<number[]>([]);
   const [unit, setUnit]                   = React.useState<string | undefined>();
   const [activeBucketMs, setActiveBucketMs] = React.useState(3_600_000);
@@ -259,7 +263,8 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
   React.useEffect(() => {
     let active = true;
     setLoading(true);
-    getRequeryData(7)
+    setError(null);
+    getRequeryData(days)
       .then(result => {
         if (!active) return;
         if (result.values.length > 0) {
@@ -272,7 +277,7 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [days]); // eslint-disable-line react-hooks/exhaustive-deps
 
   React.useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -343,12 +348,12 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
             <span style={{ color, marginRight: 5 }}>&#x25CF;</span>{label} Heatmap
           </div>
           <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 1 }}>
-            {loading ? "Loading 7-day window…" : neutralAnalysis ? "Hour × day · relative values, not health" : "Hour-of-day × Day-of-week · 7-day view"}
+            {loading ? `Loading ${days}-day window…` : `Hour × day · ${days} days${neutralAnalysis ? " · relative values, not health" : ""}`}
           </div>
         </div>
         <div style={{ display: "flex", gap: 5, alignItems: "center", flexShrink: 0 }}>
           <button
-            onClick={() => exportKpiHeatmapPdf(grid, zGrid, analysis ?? analyzeGrid(grid, label, unit, neutralAnalysis), label, unit, neutralAnalysis)}
+            onClick={() => exportKpiHeatmapPdf(grid, zGrid, analysis ?? analyzeGrid(grid, label, unit, neutralAnalysis), label, unit, neutralAnalysis, days)}
             disabled={loading || !!error}
             style={{ fontSize: 10, padding: "3px 9px", background: "rgba(69,137,255,0.1)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#4589FF", cursor: "pointer", fontWeight: 600 }}
             title="Export as PDF"
@@ -363,8 +368,9 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
 
       {/* Body */}
       <div style={{ padding: "13px 14px 12px", overflowY: "auto", flex: 1 }}>
+        <AnalysisWindowControl days={days} onChange={setDays} />
         {loading ? (
-          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading 7 days of data…</div>
+          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading {days} days of data…</div>
         ) : error ? (
           <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>{error}</div>
         ) : (

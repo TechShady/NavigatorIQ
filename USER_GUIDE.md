@@ -1,6 +1,6 @@
 # NavigatorIQ Launcher — User Guide
 
-> **Version:** 0.4.220 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
+> **Version:** 0.4.221 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
 
 ---
 
@@ -118,13 +118,14 @@ Switching personas instantly updates the heat strip, assessment items, and intel
 
 ### Mobile Experience
 
-The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five metrics: **Sessions**, **Errors**, **Crashes**, and **Crash Rate** use mobile `user.sessions`; **Error Rate** uses the frontend error-count metric. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
+The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five metrics: **Sessions**, **Errors**, **Crashes**, and **Crash Rate** use mobile `user.sessions`; **Errors per Active Session-Minute** uses frontend metrics. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
 
-All five metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Error Rate** defaults to errors per 1,000 active session-minutes; **Crash Rate** defaults to `%`. Existing per-user overrides are kept; users can use the persona's metric reset to restore the built-in defaults.
+All five metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Crash Rate** defaults to `%`. Recognizable older Mobile Error Rate defaults migrate to the current formula, including in clones; per-1,000 thresholds are divided by 1,000 and custom drill-down queries are kept. Use the persona's metric reset to restore built-in defaults.
 
 - **Errors** sums session error counts; **Crashes** counts sessions containing a crash, not individual crash events.
-- **Error Rate** divides non-crash `dt.frontend.error.count` errors per minute by the average active mobile sessions, then scales to errors per 1,000 active session-minutes. It filters to `MOBILE_APPLICATION` entities and excludes synthetic and null-user-type telemetry. **Crash Rate** remains an affected-session percentage: sessions with `error.has_crash == true` divided by all mobile sessions.
+- **Errors per Active Session-Minute** divides non-crash `dt.frontend.error.count` errors by estimated active session-minutes. It filters to `MOBILE_APPLICATION` entities and excludes synthetic and null-user-type telemetry. **Crash Rate** remains an affected-session percentage: sessions with `error.has_crash == true` divided by all mobile sessions.
 - Error Rate is an exposure-normalized intensity measure, not a percentage or total error volume. Low-usage buckets can be volatile; null values and buckets with no active sessions display zero, which is not proof of healthy traffic. Compare the separate **Errors** metric for absolute volume. The country/OS breakdown counts error-bearing RUM events and may differ from the metric value. Crash Rate dimension summaries aggregate numerator and denominator session counts before calculating percentages. Donut size represents the denominator share, separately from the displayed crash rate.
+- If the Mobile Error Rate query returns no records, the assessment reports missing metric data rather than assuming a zero rate. Check metric availability, the timeframe, and any application or segment filters.
 - Sessions involving multiple frontends contribute to each frontend's session-based metrics, and session-level errors/crashes are not attributed exclusively to that frontend. Error Rate uses the frontend name recorded on the metric. Recent RUM data may be incomplete due to ingestion delay.
 - Thresholds are intentionally unset: configure warning and critical levels for your environment under **Settings → Heat Metrics → Mobile Experience**. Sessions is a traffic metric.
 
@@ -138,7 +139,7 @@ Users can create custom personas in **Settings → All Users → Personas**. Cus
 
 ### Application-scoped Digital Experience
 
-Digital Experience's built-in metrics include **Error Rate** directly after **Errors**. It is event-based: for each bucket, it divides qualifying RUM events with one or more error signals by all qualifying RUM events, then multiplies by 100. It excludes synthetic and null-user-type events and limits the calculation to page-summary or navigation-timing events. Mobile Experience Error Rate instead normalizes non-crash `dt.frontend.error.count` errors by active session-minutes.
+Digital Experience's built-in metrics include **Errors per Active Session-Minute** directly after **Errors**. Both Digital and Mobile use the same normalized non-crash frontend error intensity. Recognizable old Digital percentage defaults are migrated, and incompatible percentage thresholds are disabled for review.
 
 Follow the Red for the built-in Digital and Mobile Error Rate metrics shows a **Sessions** column for each app. It counts distinct session IDs observed in real-user `user.events` for the selected bucket or timeframe; mobile counts only mobile events. This contextual count is not the rate denominator and can undercount sessions without IDs or events in the range. If the count query fails, the rate remains visible and the panel reports the error.
 
@@ -270,7 +271,7 @@ Click any bar in the heat strip to open **Bucket Diagnosis** — a draggable, sc
 
 ## 8. Follow the Red — Metric Drill-Down
 
-Select a heat-strip bucket, then click **Follow the Red** on an eligible metric row. When the heat query returns usable timestamps, the range defaults to **Bucket**, using that metric's returned bucket boundaries. Switch to **Timeframe** to use the entire selected or zoomed window. If timestamps are unavailable (for example, some scalar or custom queries), the row displays a notice and Follow the Red uses the full timeframe instead of guessing. The selected range is fixed while Follow the Red is open and shared with Impact; it does not change the app's active timeframe. Standard metrics can show entities or configured dimensions; DQL metrics need a supported automatic breakdown or a configured drill-down query.
+Select a heat-strip bucket, then click **Follow the Red** on an eligible metric row. When the heat query returns usable timestamps, the range defaults to **Bucket**, using that metric's returned bucket boundaries. Switch to **Timeframe** to use the entire selected or zoomed window. If timestamps are unavailable (for example, some scalar or custom queries), the row displays a notice and Follow the Red uses the full timeframe instead of guessing. The selected range is fixed while Follow the Red is open and does not change the app's active timeframe. Standard metrics can show entities or configured dimensions; DQL metrics need a supported automatic breakdown or a configured drill-down query.
 
 Impact retries oversized trace-call joins in smaller callee-service groups, keeping the caller's full-window traced-request denominator. If a single callee still exceeds the join limit or the retry budget is exhausted, narrow the timeframe; incomplete results are not presented as complete.
 
@@ -281,6 +282,8 @@ Host, service, process, and Kubernetes namespace dimensions use Smartscape ident
 In **Settings → General**, use **Follow the Red pill order and visibility** to show or hide row actions and reorder them by dragging or using the move buttons. Save Changes applies this personal setting across personas; the actions offered still depend on the row.
 
 Available row actions include **Open in Dynatrace**, **Forecast**, **Diagnose**, **Deep Dive**, **Baseline**, **Heatmap**, **Dimension**, **Impact**, **Anomaly**, and **Simulate**. Availability and detail depend on the metric, configured queries and data. Digital Experience can show geographic and browser dimensions; Mobile Experience supports country and operating-system breakdowns. Mobile session drill results are limited by reported telemetry and ingestion delay; see section 15 for details.
+
+**Diagnose**, **Baseline**, **Anomaly**, **Heatmap**, **Dimension**, **Impact**, and row-level **Deep Dive** default to 30 days ending at the selected range's end. Enter 1–365 analysis days and apply to requery. Diagnose also reports dimensions from the selected bucket or timeframe when supported. Impact's priority and displayed metric value refer to the selected row, while its evidence uses the analysis window. Session-based histories may exclude the most recent two hours for ingestion. Forecast keeps its own controls; Skills uses the selected range. Longer analysis windows can scan more data, take longer or exceed retention.
 
 Built-in DBA Follow the Red queries group observed database spans by system and namespace. Multiple instances with the same names can be combined; missing namespaces are labeled Unknown database. History and dimension queries match the displayed label, so different groups with identical labels can be combined. Dimension and Diagnose segments show observed span counts by database operation and service, not averages or percentiles for query-time metrics. Slow-query and error segments count matching spans; N+1 uses a repeated-span proxy rather than proof of an N+1 pattern. Counts are observed spans, not extrapolated calls. DBA Impact discovers services on matching spans and offers the top 25 by observed span count; select a calling service to examine its topology and service-scoped evidence. This is not a database-wide or causal blast radius, and spans without service IDs are excluded. Network queries group each metric by Smartscape host, with dimensions by process and host; samples without a host are omitted and missing process IDs appear as Unknown process. The host dimension is constant for a selected host. Built-in Network queries provide a separately validated raw host ID for host topology and simulation; labels and custom-query IDs are not trusted as identities. Missing relationships or history can prevent topology, forecasting or simulation. Existing custom row queries and their configured details are preserved.
 
@@ -379,7 +382,7 @@ A **Rate near 100%** means Metric B is elevated in nearly all buckets where Metr
 
 ### Deep Dive
 
-Open **Deep Dive** from Activity Heat or a Follow the Red row. Activity Heat offers up to four qualifying spike tabs, one per distinct elevated episode, ordered by peak severity; fewer episodes produce fewer tabs. The main-page pill keeps its microscope symbol; Follow the Red uses a text-only pill. The analysis uses the current bucket resolution and a history window scaled to the selected timeframe (1–30 days), with a processing spinner. It includes recurrence, leading indicators, metric pairs, confidence intervals where supported, and chronological held-out watchpoint evaluation.
+Open **Deep Dive** from Activity Heat or a Follow the Red row. Activity Heat offers up to four qualifying spike tabs, one per distinct elevated episode, ordered by peak severity; fewer episodes produce fewer tabs. The main-page pill keeps its microscope symbol; Follow the Red uses a text-only pill. The analysis uses the current bucket resolution and shows a processing spinner. Activity Heat scales its history to the selected timeframe (1–30 days); Follow the Red defaults to a configurable 30 days. It includes recurrence, leading indicators, metric pairs, confidence intervals where supported, and chronological held-out watchpoint evaluation.
 
 On Activity Heat, select **All-Bucket Patterns** below the spike tabs to examine persona-wide history even when no spike qualifies. It ranks recurring non-traffic signals and all non-traffic pairs across the history, and compares leading indicators (including traffic) with non-spike buckets. Expand a recurring signal for an executive summary of its recurrence, selected-timeframe coverage, observed precursor and later-period validation. The report shows metric scopes, valid and comparable bucket counts, selected-timeframe context for overlapping history buckets, failed series, and later-period validation where sufficient data exists. Pair lift and leading indicators are associations, not proof of cause or prediction guarantees; consider sample size, missing data and multiple comparisons.
 
@@ -654,7 +657,7 @@ fetch user.sessions, from:${from}, to:${to}
 
 The custom query defines its own grouping; the Dimensions field does not modify it. Results cover the selected timeframe, not just the clicked heat bucket. A session involving multiple frontends is counted for each frontend.
 
-The automatic mobile session breakdown includes drill pills for each frontend. Baseline, Anomaly, and Heatmap use seven days of hourly session starts ending at or before the selected timeframe end; Forecast offers selectable analysis periods, intervals, horizons, and methods. The latest two hours are excluded to allow for session ingestion delay. Heatmap colors compare volume to the series average, not health. Diagnose and Impact show session-level crash and error counts, and Dimension shows country and OS counts for the selected timeframe. Session-level errors can include other frontends involved in the same session. With no FTR Link Template, the automatic mobile session breakdown opens Digital Experience without selecting the frontend; the built-in Mobile Experience metrics instead default to the Mobile Navigation template described above.
+The automatic mobile session breakdown includes drill pills for each frontend. Diagnose, Baseline, Anomaly, and Heatmap default to 30 days of hourly session starts ending at or before the selected timeframe end; Forecast offers selectable analysis periods, intervals, horizons, and methods. The latest two hours are excluded from session history to allow for ingestion delay. Heatmap colors compare volume to the series average, not health. Impact shows session-level crash and error counts and Dimension shows country and OS counts over their configurable analysis window. Diagnose dimensions use the selected bucket or timeframe. Session-level errors can include other frontends involved in the same session. With no FTR Link Template, the automatic mobile session breakdown opens Digital Experience without selecting the frontend; the built-in Mobile Experience metrics instead default to the Mobile Navigation template described above.
 
 The following mobile error metric and its matching drill-down query also support pills for each error type:
 
@@ -704,24 +707,9 @@ For session-based Mobile Experience metrics, **Impact** shows recorded sessions 
 
 When Dynatrace Intelligence is enabled in General settings, mobile and custom DQL **Diagnose** include its guidance when hourly history is available. Its context includes the selected persona, row, timeframe and history summary, but not segment, trace, deployment or problem evidence. Treat AI explanations as hypotheses to validate.
 
-##### Mobile error intensity and crash-session percentage
+##### Digital and Mobile error intensity and crash-session percentage
 
-Mobile Error Rate divides non-crash frontend errors per minute from `dt.frontend.error.count` by the average active mobile sessions and scales the result to errors per 1,000 active session-minutes. It filters to `MOBILE_APPLICATION` entity IDs and excludes synthetic and null-user-type telemetry. This is an exposure-normalized intensity measure, not an event or session percentage; low active-session counts can make it volatile. Null values and buckets with no active sessions are displayed as zero. Mobile Crash Rate remains the percentage of `user.sessions` records with `error.has_crash == true`.
-
-The built-in Error Rate query uses the metric's per-minute error rate and average active-session count:
-
-```dql
-timeseries {
-    errors=sum(dt.frontend.error.count, rate:1m, default:0, filter:error.type != "crash"),
-    activeSessions=avg(dt.frontend.session.active.estimated_count, default:0)
-},
-    interval:${interval},
-    filter:(startsWith(toString(dt.rum.application.entity), "MOBILE_APPLICATION-")
-      and dt.rum.user_type != "synthetic"
-      and isNotNull(dt.rum.user_type)),
-    from:${from}, to:${to}
-| fieldsAdd value=coalesce(if(activeSessions[] > 0, errors[] * 1000.0 / activeSessions[], else:0.0), 0.0)
-```
+For each bucket or drill-down range, **Errors per Active Session-Minute** is the sum of non-crash frontend errors across one-minute samples divided by the sum of estimated active sessions in those samples. This is an exposure-normalized intensity measure, not an event or session percentage; low active-session counts can make it volatile. Digital filters `APPLICATION-` entities, Mobile filters `MOBILE_APPLICATION-` entities, and both exclude synthetic and null-user-type telemetry. Null buckets and buckets with no active sessions display zero; an entirely empty query is reported unavailable. Queries spanning multiple days use daily one-minute chunks to preserve resolution, which can increase query cost. Mobile Crash Rate remains the percentage of `user.sessions` records with `error.has_crash == true`.
 
 Per-app Error Rate drill-downs and hourly history use the same error/session normalization, filtered by mobile frontend name. The country/OS breakdown is supporting context from `user.events`; it counts RUM events with `characteristics.has_error == true`, not normalized metric errors. Its counts can therefore differ from the heat-strip value.
 

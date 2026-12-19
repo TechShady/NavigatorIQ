@@ -19,7 +19,10 @@ test("Deep Dive renders and switches only the available spike tabs", async () =>
   const loaded = new Module(filename, module);
   loaded.filename = filename;
   const historyRequests = [];
+  const execute = async () => [];
   const dependencies = {
+    "./AnalysisWindowControl": { AnalysisWindowControl: () => null },
+    "./SegmentQueryContext": { useDetailQuery: () => execute },
     "../deepDiveAnalysis": {},
     "../queries": { resolveDqlTimeframeEnd: () => 1000000000 },
     "./DeepDiveData": { fetchDeepDiveSeries: async (...args) => {

@@ -71,6 +71,11 @@ test("Follow the Red renders independent sections and scopes row actions to the 
       if (query.startsWith("timeseries") && query.includes("| fields entityId=")) return [{ entityId: "HOST-1", dimensionValue: "HOST-1", displayName: "Server", avg: 70 }];
       if (query.startsWith("timeseries") && query.includes("| fields val")) {
         if (query.includes("from:now()-2d")) return [{ val: [10, null, 20] }];
+        const range = query.match(/from:("[^"]+"), to:("[^"]+")/);
+        if (range) {
+          const start = JSON.parse(range[1]), end = JSON.parse(range[2]);
+          return [{ timeframe: { start, end }, val: Array((Date.parse(end) - Date.parse(start)) / 3600000).fill(70) }];
+        }
         return [{ val: Array(48).fill(70) }];
       }
       if (query.startsWith("timeseries") && query.includes("| fields name=")) {
@@ -80,6 +85,13 @@ test("Follow the Red renders independent sections and scopes row actions to the 
       throw new Error("Unexpected query");
     } },
     "./SegmentQueryContext": { useDetailQuery: () => dependencies["./DqlDrillData"].executeDetailQuery },
+    "./AnalysisWindowControl": {
+      analysisWindow: (to, days) => {
+        const end = require("../queries.ts").resolveDqlTimeframeEnd(to);
+        return { from: JSON.stringify(new Date(end - days * 86400000).toISOString()), to: JSON.stringify(new Date(end).toISOString()) };
+      },
+      AnalysisWindowControl: () => null,
+    },
     "./ForecastModal": { ForecastModal: props => {
       forecastProps = props;
       return React.createElement("div", { role: "status" }, props.label);
@@ -169,11 +181,12 @@ test("Follow the Red renders independent sections and scopes row actions to the 
     assert.equal(dimensionProps.secondTitle, "Device");
     assert.equal(dimensionProps.displayMode, "pie");
     assert.equal(dimensionProps.showPercentileSelector, true);
-    assert.deepEqual((await dimensionProps.fetchGeo("P50")).map(item => item.name), ["Group"]);
-    assert.deepEqual((await dimensionProps.fetchBrowser("P50")).map(item => item.name), ["Group"]);
+    assert.deepEqual((await dimensionProps.fetchGeo("P50", 30)).map(item => item.name), ["Group"]);
+    assert.deepEqual((await dimensionProps.fetchBrowser("P50", 30)).map(item => item.name), ["Group"]);
     const chartQueries = queries.filter(query => query.includes("| summarize count = count()"));
     assert.match(chartQueries[0], /isNotNull\(page\.name\).* == "\/home"/);
     assert.match(chartQueries[0], /by: \{name = toString\(geo\.city\.name\)\}/);
+    assert.match(chartQueries[0], /from:"2026-11-11T12:05:00.000Z", to:"2026-12-11T12:05:00.000Z"/);
     assert.match(chartQueries[1], /by: \{name = toString\(device\.type\)\}/);
     await act(async () => dimensionProps.onClose());
     await act(async () => [...page.querySelectorAll("button")].find(button => button.textContent === "Forecast").click());
@@ -197,9 +210,9 @@ test("Follow the Red renders independent sections and scopes row actions to the 
     await act(async () => [...document.querySelector('section[aria-label="Dimension frontend.name"]').querySelectorAll("button")].find(button => button.textContent === "Dimension").click());
     assert.equal(dimensionProps.firstTitle, "Country");
     assert.equal(dimensionProps.secondTitle, "Browser");
-    assert.deepEqual((await dimensionProps.fetchGeo("P50")).map(item => item.value), [5]);
+    assert.deepEqual((await dimensionProps.fetchGeo("P50", 30)).map(item => item.value), [5]);
     assert.match(queries.at(-1), /toString\(geo\.country\.iso_code\)/);
-    await dimensionProps.fetchBrowser("P50");
+    await dimensionProps.fetchBrowser("P50", 30);
     assert.match(queries.at(-1), /toString\(browser\.name\)/);
     await act(async () => dimensionProps.onClose());
     await act(async () => root.render(React.createElement(loaded.exports.ExploreModal, {
@@ -229,7 +242,7 @@ test("Follow the Red renders independent sections and scopes row actions to the 
     assert.equal(dimensionProps.displayMode, "bars");
     assert.equal(dimensionProps.firstTitle, "Operating system");
     assert.equal(dimensionProps.secondTitle, "Region");
-    assert.deepEqual(await dimensionProps.fetchGeo("P50"), [{ name: "Group", value: 70 }]);
+    assert.deepEqual(await dimensionProps.fetchGeo("P50", 30), [{ name: "Group", value: 70 }]);
     assert.match(queries.at(-1), /by:\{dt\.smartscape\.host, host\.os\}/);
     assert.match(queries.at(-1), /toString\(dt\.smartscape\.host\) == "HOST-1"/);
     assert.equal(dimensionProps.formatValue(70), "70.00%");
@@ -339,10 +352,10 @@ test("Follow the Red renders independent sections and scopes row actions to the 
         from: "now()-2h", to: "now()", bucketMs: 300000, onClose: () => {},
       })));
       const row = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");
-      if (metric.label === "Error Rate") {
+      if (metric.label === "Errors per Active Session-Minute") {
         assert.equal(row.children[2].textContent, "42");
         assert.match(document.body.textContent, /Sessions/);
-        assert.match(queries.at(-1), /dt\.rum\.application\.type == "mobile"/);
+        assert.match(queries.at(-1), /"MOBILE_APPLICATION-"/);
       } else {
         assert.notEqual(row.children[2].textContent, "42");
       }
@@ -356,15 +369,18 @@ test("Follow the Red renders independent sections and scopes row actions to the 
       await act(async () => [...row.querySelectorAll("button")].find(button => button.textContent === "Diagnose").click());
       assert.equal(dqlDrillProps.personaLabel, "Mobile Experience");
     }
-    const digitalError = require("../constants.ts").DEFAULT_HEAT_METRICS.digital.find(metric => metric.label === "Error Rate");
+    const digitalError = require("../constants.ts").DEFAULT_HEAT_METRICS.digital.find(metric => metric.label === "Errors per Active Session-Minute");
     await act(async () => root.render(React.createElement(loaded.exports.DqlExploreModal, {
       key: "digital-error", query: "unused", metric: digitalError, from: "now()-2h", to: "now()",
       bucketFrom: '"2026-12-11T12:00:00.000Z"', bucketTo: '"2026-12-11T12:05:00.000Z"', onClose: () => {},
     })));
     let digitalRow = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");
     assert.equal(digitalRow.children[2].textContent, "42");
+    assert.equal(digitalRow.style.gridTemplateColumns, "subgrid");
+    assert.equal(digitalRow.lastElementChild.style.flexWrap, "nowrap");
+    assert.equal(digitalRow.parentElement.style.gridTemplateColumns, "minmax(120px, 1fr) 150px 70px max-content");
     assert.match(queries.at(-1), /from:"2026-12-11T12:00:00.000Z", to:"2026-12-11T12:05:00.000Z"/);
-    assert.doesNotMatch(queries.at(-1), /dt\.rum\.application\.type/);
+    assert.match(queries.at(-1), /"APPLICATION-"/);
     sessionCountError = true;
     await act(async () => document.querySelector('[aria-label="Show selected timeframe"]').click());
     digitalRow = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");

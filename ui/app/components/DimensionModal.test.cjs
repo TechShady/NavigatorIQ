@@ -21,7 +21,8 @@ test("non-additive metric dimensions show actual values as bars, without percent
   loaded.require = id => id === "./PopupWindow" ? {
     PopupWindow: React.forwardRef(({ children }, ref) => React.createElement("div", { ref }, children)),
     PopupCloseButton: props => React.createElement("button", props),
-  } : id === "./escapeHtml" ? require("./escapeHtml.ts")
+  } : id === "./AnalysisWindowControl" ? { AnalysisWindowControl: ({ onChange }) => React.createElement("button", { onClick: () => onChange(60) }, "60 days") }
+    : id === "./escapeHtml" ? require("./escapeHtml.ts")
     : id === "../conversionValue" ? require("../conversionValue.ts")
       : require(id);
   loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
@@ -58,6 +59,14 @@ test("non-additive metric dimensions show actual values as bars, without percent
     })));
     assert.match(document.body.textContent, /250\.00 USD/);
     assert.match(document.body.textContent, /assumes one order per converted session/);
+    const windows = [];
+    await act(async () => root.render(React.createElement(loaded.exports.DimensionModal, {
+      key: "windows", label: "CPU", onClose: () => {}, strictData: true, configurableAnalysis: true,
+      fetchGeo: async (_, days) => { windows.push(days); return []; },
+      fetchBrowser: async () => [],
+    })));
+    await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "60 days").click());
+    assert.deepEqual(windows, [30, 60]);
     await act(async () => root.render(React.createElement(loaded.exports.DimensionModal, {
       key: "failed", label: "CPU", onClose: () => {}, strictData: true,
       fetchGeo: async () => { throw new Error("Invalid dimension"); },

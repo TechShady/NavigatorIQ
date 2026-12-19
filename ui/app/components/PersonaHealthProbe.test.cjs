@@ -76,6 +76,12 @@ test("persona health waits for its own metrics, matches its assessment, and surf
     assert.deepEqual(statuses.at(-1), { state: "error", message: "Application-scoped assessment data is unavailable." });
     await act(async () => root.render(React.createElement(PersonaHealthProbe, { ...digital, key: "unsupported", unavailable: ["Business rate"] })));
     assert.match(statuses.at(-1).message, /Business rate/);
+    const mobileMetric = require("../constants.ts").DEFAULT_HEAT_METRICS.mobile.find(metric => metric.label === "Errors per Active Session-Minute");
+    standard = { isSuccess: true, isError: false, data: { records: [] }, error: null };
+    await act(async () => root.render(React.createElement(PersonaHealthProbe, {
+      ...props, key: "mobile", id: "mobile", behavior: "mobile", metrics: [mobileMetric],
+    })));
+    assert.deepEqual(statuses.at(-1), { state: "error", message: "Errors per Active Session-Minute returned no usable timeline for this timeframe." });
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

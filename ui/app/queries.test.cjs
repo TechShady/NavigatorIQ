@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { QueryExecutionClient } = require("@dynatrace-sdk/client-query");
-const { DEFAULT_HEAT_METRICS } = require("./constants.ts");
+const { DEFAULT_HEAT_METRICS, SESSION_ERROR_RATE_LABEL } = require("./constants.ts");
 const { buildEntityBreakdownQuery, buildFrontendBreakdownQuery, buildFrontendErrorCohortComparisonQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, followTheRedDimensions, parseFrontendDimensionRecords, parseMetricDimensionRecords } = require("./queries.ts");
 const { summarizeDrillHistory } = require("./drillHistory.ts");
 const { buildDqlDrilldownQuery, parseDqlDrilldownRecords, isMobileSessionDrilldown, getMobileErrorDrilldownFrontend, buildMobileErrorDetailQuery, mobileSessionHistoryWindow, buildMobileSessionDetailQuery, parseMobileSessionHistory, buildDqlDetailQuery, parseDqlHistory, resolveDqlTimeframeEnd, dqlHistoryChunks, aggregateDqlDimensions } = require("./queries.ts");
@@ -16,6 +16,9 @@ test("heat series retains only valid returned timestamps for its actual array", 
   assert.equal(parseDqlHeatResult([{ value: [1, 2, 3, 4] }], metric).timeframe, undefined);
   assert.equal(parseDqlHeatResult([{ value: [1, 2, 3, 4], timeframe: { start: "invalid", end: timeframe.end } }], metric).timeframe, undefined);
   assert.equal(parseDqlHeatResult([{ value: 1, timeframe }, { value: 2, timeframe }], metric).timeframe, undefined);
+  const mobileErrorRate = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === SESSION_ERROR_RATE_LABEL);
+  assert.equal(parseDqlHeatResult([], mobileErrorRate), null);
+  assert.deepEqual(parseDqlHeatResult([{ value: [null, 1], timeframe }], mobileErrorRate).timeline, [0, 1]);
 });
 
 test("Digital application scope filters supported metrics and rejects unmapped custom metrics", () => {
@@ -48,28 +51,28 @@ test("Digital application scope filters supported metrics and rejects unmapped c
   assert.throws(() => buildDqlDetailQuery("fetch bizevents, from:${from}, to:${to}\n| summarize value=count()\n| filter ${appFilter} and session == ${row}", "row", "a", "b", undefined, mappedScope), /application filter/);
 });
 
-test("Digital Experience includes an event-based Error Rate metric after Errors", () => {
+test("Digital Experience includes the session-normalized error metric after Errors", () => {
   const { buildDqlHeatQuery, buildDqlDrilldownQuery, scopeDigitalMetrics } = require("./queries.ts");
   const { resolvePersonaHeatMetrics } = require("./constants.ts");
   const metrics = DEFAULT_HEAT_METRICS.digital;
   const errorsIndex = metrics.findIndex(metric => metric.label === "Errors");
   const metric = metrics[errorsIndex + 1];
-  assert.equal(metric.label, "Error Rate");
-  assert.equal(metric.metricKey, "dt.rum.error.count");
-  assert.equal(metric.displayUnit, "pct");
+  assert.equal(metric.label, SESSION_ERROR_RATE_LABEL);
+  assert.equal(metric.metricKey, "dt.frontend.error.count");
+  assert.equal(metric.displaySuffix, "/active session-min");
 
   const scoped = scopeDigitalMetrics([metric], "Example App").metrics[0];
-  const query = buildDqlHeatQuery(scoped, "from", "to", "5m");
+  const from = '"2026-12-18T10:00:00Z"', to = '"2026-12-18T11:00:00Z"';
+  const query = buildDqlHeatQuery(scoped, from, to, "5m");
   assert.match(query, /frontend\.name == "Example App"/);
-  assert.match(query, /countIf\(__errorCount > 0, default:0\), events=count\(default:0\)/);
-  assert.match(query, /errors\[\].*100\.0.*events\[\]/);
-  const drill = buildDqlDrilldownQuery(scoped, "from", "to", "5m");
+  assert.match(query, /countDistinct\(dt\.frontend\.session\.active\.estimated_count/);
+  assert.match(query, /if\(exposure\[\] > 0, errors\[\] \/ exposure\[\]/);
+  const drill = buildDqlDrilldownQuery(scoped, from, to, "5m");
   assert.match(drill, /frontend\.name == "Example App"/);
-  assert.match(drill, /errors=countIf\(__errorCount > 0\), events=count\(\)/);
+  assert.match(drill, /exposure=sum\(samples\[active\]\)/);
   assert.match(drill, /by:\{displayName=frontend\.name\}/);
-  assert.match(drill, /errors\) \* 100\.0 \/ toDouble\(events\)/);
-  const { drilldownQuery, ...saved } = metric;
-  assert.equal(resolvePersonaHeatMetrics("digital", [saved]).find(item => item.label === "Error Rate").drilldownQuery, drilldownQuery);
+  assert.match(drill, /errors \/ exposure/);
+  assert.equal(resolvePersonaHeatMetrics("digital", [metric]).find(item => item.label === SESSION_ERROR_RATE_LABEL).drilldownQuery, metric.drilldownQuery);
 });
 
 test("Error Rate session counts are scoped to displayed app names and the selected range", () => {
@@ -83,8 +86,8 @@ test("Error Rate session counts are scoped to displayed app names and the select
     assert.ok(query.includes(`in(frontend.name, ${JSON.stringify(names[0])}, "B")`));
     assert.match(query, /sessions=countDistinctExact\(dt\.rum\.session\.id\)/);
   }
-  assert.doesNotMatch(digital, /application\.type/);
-  assert.match(mobile, /dt\.rum\.application\.type == "mobile"/);
+  assert.match(digital, /"APPLICATION-"/);
+  assert.match(mobile, /"MOBILE_APPLICATION-"/);
   assert.throws(() => buildErrorRateSessionCountQuery([], "a", "b", true), /application name/);
   assert.deepEqual([...parseErrorRateSessionCounts([{ displayName: "A", sessions: "12" }, { displayName: "B", sessions: 0 }])], [["A", 12], ["B", 0]]);
   for (const rows of [[{ displayName: "A", sessions: null }], [{ displayName: "A", sessions: -1 }], [{ displayName: "A", sessions: 1.5 }], [{ displayName: "A", sessions: 1 }, { displayName: "A", sessions: 2 }]]) {
@@ -732,7 +735,7 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
     const drill = buildDqlDrilldownQuery(metric, from, to, "15m");
     const history = buildDqlDetailQuery(metric.drilldownHistoryQuery, row, from, to, "15m");
     const dimensions = buildDqlDetailQuery(metric.drilldownDimensionQuery, row, from, to);
-    const errorRate = metric.label === "Error Rate";
+    const errorRate = metric.label === SESSION_ERROR_RATE_LABEL;
     for (const query of [main, drill, history, dimensions]) {
       assert.ok(query.includes(`from:${from}, to:${to}`));
       assert.doesNotMatch(query, /\$\{/);
@@ -740,19 +743,19 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
     if (errorRate) {
       for (const query of [main, drill, history]) {
         assert.match(query, /timeseries\s+\{\s*errors=sum\(dt\.frontend\.error\.count, rate:1m, default:0/);
-        assert.match(query, /activeSessions=avg\(dt\.frontend\.session\.active\.estimated_count, default:0/);
+        assert.match(query, /activeSessions=countDistinct\(dt\.frontend\.session\.active\.estimated_count, default:0/);
         assert.match(query, /startsWith\(toString\(dt\.rum\.application\.entity\), "MOBILE_APPLICATION-"\)/);
         assert.match(query, /error\.type != "crash"/);
         assert.match(query, /dt\.rum\.user_type != "synthetic"/);
       }
-      assert.match(main, /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
-      assert.match(drill, /if\(activeSessions > 0, errors \* 1000\.0 \/ activeSessions, else:0\.0\)/);
-      assert.match(history, /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
-      for (const query of [main, drill, history]) assert.match(query, /coalesce\(if\(.+\), 0\.0\)/);
+      assert.match(main, /if\(exposure\[\] > 0, errors\[\] \/ exposure\[\], else:0\.0\)/);
+      assert.match(drill, /if\(exposure > 0, errors \/ exposure, else:0\.0\)/);
+      assert.match(history, /if\(exposure\[\] > 0, errors\[\] \/ exposure\[\], else:0\.0\)/);
+      for (const query of [main, drill, history]) assert.match(query, /union:true/);
       assert.match(drill, /by:\{frontend\.name\}/);
       assert.match(history, /frontend\.name ==/);
       assert.match(dimensions, /fetch user\.events/);
-      assert.match(dimensions, /dt\.rum\.application\.type == "mobile"/);
+      assert.match(dimensions, /"MOBILE_APPLICATION-"/);
       assert.match(dimensions, /characteristics\.has_error == true/);
       assert.match(dimensions, /by:\{country=geo\.country\.name, os=os\.name\}/);
       continue;
@@ -783,30 +786,31 @@ test("built-in mobile metrics produce fully scoped drill, history and dimension 
   }
 });
 
-test("Mobile Error Rate displays errors per 1,000 active session-minutes while Crash Rate remains a percentage", () => {
+test("Mobile displays errors per active session-minute without rounding small rates to zero", () => {
   const { resolvePersonaHeatMetrics } = require("./constants.ts");
   const { parseDqlHeatResult } = require("./queries.ts");
   const defaults = resolvePersonaHeatMetrics("mobile");
-  const errorRate = defaults.find(metric => metric.label === "Error Rate");
+  const errorRate = defaults.find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
   const crashRate = defaults.find(metric => metric.label === "Crash Rate");
-  const legacyRates = defaults.filter(metric => metric.label.endsWith("Rate")).map(({ displaySuffix, ...metric }) => metric);
+  const legacyRates = defaults.filter(metric => metric.label.endsWith("Rate") || metric.label === SESSION_ERROR_RATE_LABEL).map(({ displaySuffix, ...metric }) => metric);
   for (const metrics of [defaults, resolvePersonaHeatMetrics("mobile", legacyRates)]) {
-    const mobileErrorRate = metrics.find(metric => metric.label === "Error Rate");
+    const mobileErrorRate = metrics.find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
     const mobileCrashRate = metrics.find(metric => metric.label === "Crash Rate");
     const errorResult = parseDqlHeatResult([{ value: [0.125, 3] }], mobileErrorRate);
     assert.deepEqual(errorResult.timeline, [0.125, 3]);
-    assert.equal(errorResult.fmt(0.125), "0.13/1k active session-min");
-    assert.equal(errorResult.fmt(3), "3/1k active session-min");
+    assert.equal(errorResult.fmt(0.125), "0.125/active session-min");
+    assert.equal(errorResult.fmt(0.00001234), "0.00001234/active session-min");
+    assert.equal(errorResult.fmt(3), "3/active session-min");
     assert.equal(parseDqlHeatResult([{ value: [0.125, 3] }], mobileCrashRate).fmt(3), "3%");
   }
   assert.deepEqual(parseDqlHeatResult([{ value: [null, 0.125] }], errorRate).timeline, [0, 0.125]);
   const overridden = resolvePersonaHeatMetrics("mobile", [{ ...errorRate, displaySuffix: "" }]);
-  assert.equal(parseDqlHeatResult([{ value: [1, 3] }], overridden.find(metric => metric.label === "Error Rate")).fmt(3), "3");
+  assert.equal(parseDqlHeatResult([{ value: [1, 3] }], overridden.find(metric => metric.label === SESSION_ERROR_RATE_LABEL)).fmt(3), "3");
 });
 
 test("Mobile Error Rate normalizes non-crash errors by active sessions and remains scoped to the selected mobile app", () => {
   const { buildDqlHeatQuery, buildDqlDrilldownQuery, buildDqlDetailQuery, scopeMobileMetrics } = require("./queries.ts");
-  const metric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === "Error Rate");
+  const metric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === SESSION_ERROR_RATE_LABEL);
   const result = scopeMobileMetrics([metric], "Example App");
   assert.deepEqual(result.unavailable, []);
   const scoped = result.metrics[0];
@@ -820,29 +824,30 @@ test("Mobile Error Rate normalizes non-crash errors by active sessions and remai
   ];
   for (const query of queries.slice(0, 3)) {
     assert.match(query, /timeseries\s+\{\s*errors=sum\(dt\.frontend\.error\.count, rate:1m, default:0/);
-    assert.match(query, /activeSessions=avg\(dt\.frontend\.session\.active\.estimated_count, default:0/);
+    assert.match(query, /activeSessions=countDistinct\(dt\.frontend\.session\.active\.estimated_count, default:0/);
     assert.match(query, /startsWith\(toString\(dt\.rum\.application\.entity\), "MOBILE_APPLICATION-"\)/);
     assert.match(query, /error\.type != "crash"/);
     assert.match(query, /dt\.rum\.user_type != "synthetic"/);
     assert.match(query, /frontend\.name == "Example App"/);
     assert.doesNotMatch(query, /\$\{appFilter\}|\$\{row\}/);
   }
-  assert.match(queries[0], /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
-  assert.match(queries[1], /if\(activeSessions > 0, errors \* 1000\.0 \/ activeSessions, else:0\.0\)/);
-  assert.match(queries[2], /if\(activeSessions\[\] > 0, errors\[\] \* 1000\.0 \/ activeSessions\[\], else:0\.0\)/);
-  assert.match(queries[0], /coalesce\(if\(.+\), 0\.0\)/);
+  assert.match(queries[0], /if\(exposure\[\] > 0, errors\[\] \/ exposure\[\], else:0\.0\)/);
+  assert.match(queries[1], /if\(exposure > 0, errors \/ exposure, else:0\.0\)/);
+  assert.match(queries[2], /if\(exposure\[\] > 0, errors\[\] \/ exposure\[\], else:0\.0\)/);
   const dimensions = queries[3];
   assert.match(dimensions, /fetch user\.events/);
-  assert.match(dimensions, /dt\.rum\.application\.type == "mobile"\n\| filter frontend\.name == "Example App"/);
+  assert.match(dimensions, /"MOBILE_APPLICATION-"/);
+  assert.match(dimensions, /frontend\.name == "Example App"/);
   assert.match(dimensions, /characteristics\.has_error == true/);
   assert.doesNotMatch(dimensions, /\$\{appFilter\}|\$\{row\}/);
 });
 
 test("saved legacy Mobile Error Rate queries migrate to active-session-normalized units and queries", () => {
   const { resolvePersonaHeatMetrics } = require("./constants.ts");
-  const defaultMetric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === "Error Rate");
+  const defaultMetric = DEFAULT_HEAT_METRICS.mobile.find(item => item.label === SESSION_ERROR_RATE_LABEL);
   const legacyEventRate = {
     ...defaultMetric,
+    label: "Error Rate",
     displaySuffix: "%",
     dqlQuery: `fetch user.events, from:\${from}, to:\${to}
 | filter dt.rum.application.type == "mobile"
@@ -854,6 +859,7 @@ test("saved legacy Mobile Error Rate queries migrate to active-session-normalize
   };
   const legacyPerMinute = {
     ...defaultMetric,
+    label: "Error Rate",
     displaySuffix: "/min",
     dqlQuery: "timeseries value=sum(dt.frontend.error.count, rate:1m, default:0)",
     drilldownQuery: "old per-minute drilldown",
@@ -861,12 +867,91 @@ test("saved legacy Mobile Error Rate queries migrate to active-session-normalize
     drilldownDimensionQuery: "old per-minute dimensions",
   };
   for (const legacy of [legacyEventRate, legacyPerMinute]) {
-    const resolved = resolvePersonaHeatMetrics("mobile", [legacy]).find(metric => metric.label === "Error Rate");
-    assert.equal(resolved.displaySuffix, "/1k active session-min");
+    const resolved = resolvePersonaHeatMetrics("mobile", [legacy]).find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
+    assert.equal(resolved.displaySuffix, "/active session-min");
     assert.equal(resolved.dqlQuery, defaultMetric.dqlQuery);
-    assert.equal(resolved.drilldownQuery, defaultMetric.drilldownQuery);
-    assert.equal(resolved.drilldownHistoryQuery, defaultMetric.drilldownHistoryQuery);
-    assert.equal(resolved.drilldownDimensionQuery, defaultMetric.drilldownDimensionQuery);
+    assert.equal(resolved.drilldownQuery, legacy.drilldownQuery);
+    assert.equal(resolved.drilldownHistoryQuery, legacy.drilldownHistoryQuery);
+    assert.equal(resolved.drilldownDimensionQuery, legacy.drilldownDimensionQuery);
+  }
+});
+
+test("migrates the original session-percentage default and partially migrated mobile clones", () => {
+  const { resolvePersonaHeatMetrics } = require("./constants.ts");
+  const current = DEFAULT_HEAT_METRICS.mobile.find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
+  const base = `fetch user.sessions, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"`;
+  const indicator = `| fieldsAdd sessionRate=if(coalesce(error.count, 0) > 0, 100.0, else:0.0)`;
+  const series = `${indicator}
+| makeTimeseries value=avg(sessionRate, default:0), interval:\${interval}, time:start_time`;
+  const legacy = {
+    ...current,
+    label: "Error Rate",
+    displaySuffix: "%",
+    dqlQuery: `${base}\n${series}`,
+    drilldownQuery: `${base}\n| expand frontend.name\n${indicator}\n| summarize value=avg(sessionRate), by:{displayName=frontend.name}`,
+    drilldownHistoryQuery: `${base}\n| expand frontend.name\n| filter frontend.name == \${row}\n${series}`,
+    drilldownDimensionQuery: `${base}\n| summarize numerator=countIf(coalesce(error.count, 0) > 0), denominator=count(), by:{country=geo.country.name, os=os.name}`,
+    warningThreshold: 13,
+  };
+  for (const [persona, basePersona, saved] of [
+    ["mobile", undefined, legacy],
+    ["mobile-clone", "mobile", legacy],
+    ["mobile", undefined, { ...legacy, dqlQuery: current.dqlQuery }],
+  ]) {
+    const resolved = resolvePersonaHeatMetrics(persona, [saved], basePersona).find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
+    for (const field of ["dqlQuery", "displaySuffix", "drilldownQuery", "drilldownHistoryQuery", "drilldownDimensionQuery"]) {
+      assert.equal(resolved[field], current[field], field);
+    }
+    assert.equal(resolved.warningThreshold, undefined);
+  }
+  const unrelated = resolvePersonaHeatMetrics("other-clone", [legacy], "digital")[0];
+  assert.equal(unrelated.dqlQuery, legacy.dqlQuery);
+  const customized = { ...legacy, dqlQuery: "custom mobile error query" };
+  assert.deepEqual(resolvePersonaHeatMetrics("mobile-clone", [customized], "mobile")[0], customized);
+});
+
+test("migrates incompatible thresholds without changing custom queries", () => {
+  const { resolvePersonaHeatMetrics, hasLegacyDigitalErrorRateThresholds } = require("./constants.ts");
+  const mobile = {
+    ...DEFAULT_HEAT_METRICS.mobile.find(metric => metric.label === SESSION_ERROR_RATE_LABEL),
+    label: "Error Rate", displaySuffix: "/1k active session-min",
+    dqlQuery: 'timeseries errors=sum(dt.frontend.error.count, rate:1m, default:0), active=avg(dt.frontend.session.active.estimated_count) | fieldsAdd value=errors[] * 1000.0 / active[]',
+    warningThreshold: 500, criticalThreshold: 1000,
+    drilldownDimensionQuery: `fetch user.events, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"
+| filter frontend.name == \${row}
+| filter characteristics.has_error == true
+| summarize value=count(), by:{country=geo.country.name, os=os.name}
+| sort value desc`,
+  };
+  const converted = resolvePersonaHeatMetrics("mobile", [mobile]).find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
+  assert.equal(converted.warningThreshold, 0.5);
+  assert.equal(converted.criticalThreshold, 1);
+  assert.equal(converted.drilldownDimensionQuery, DEFAULT_HEAT_METRICS.mobile.find(metric => metric.label === SESSION_ERROR_RATE_LABEL).drilldownDimensionQuery);
+  const digital = {
+    ...DEFAULT_HEAT_METRICS.digital.find(metric => metric.label === SESSION_ERROR_RATE_LABEL),
+    label: "Error Rate", dqlQuery: "fetch user.events | filter characteristics.has_page_summary | fieldsAdd __errorCount=1",
+    warningThreshold: 5, criticalThreshold: 10,
+  };
+  assert.equal(hasLegacyDigitalErrorRateThresholds([digital]), true);
+  const migrated = resolvePersonaHeatMetrics("digital", [digital]).find(metric => metric.label === SESSION_ERROR_RATE_LABEL);
+  assert.equal(migrated.warningThreshold, undefined);
+  assert.equal(migrated.criticalThreshold, undefined);
+});
+
+test("session-normalized heat and app history use aligned daily chunks", () => {
+  const { buildDqlHeatQuery, buildDqlDetailQuery } = require("./queries.ts");
+  const metric = DEFAULT_HEAT_METRICS.digital.find(item => item.label === SESSION_ERROR_RATE_LABEL);
+  const from = '"2026-12-01T10:01:30Z"', to = '"2026-12-03T10:01:30Z"';
+  for (const query of [
+    buildDqlHeatQuery(metric, from, to, "1h"),
+    buildDqlDetailQuery(metric.drilldownHistoryQuery, "App", from, to, "1h", metric),
+  ]) {
+    assert.equal((query.match(/\| append \[/g) ?? []).length, 2);
+    assert.match(query, /bin\(toTimestamp\("2026-12-01T10:01:30Z"\), 1m\) \+ 1d/);
+    assert.match(query, /from:toTimestamp\("2026-12-01T10:01:30Z"\), to:toTimestamp\("2026-12-03T10:01:30Z"\)/);
+    assert.doesNotMatch(query, /\$\{/);
   }
 });
 

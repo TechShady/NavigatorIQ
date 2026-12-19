@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { HeatMetricConfig, FtrPillId, FtrPillSettings } from "../types";
-import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
+import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
+import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
 import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills } from "../constants";
 import { executeDetailQuery, usesMobileSessionRows } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
@@ -277,8 +278,9 @@ function buildEntitySparklineQuery(
   analyzeDays: number,
   datapointMinutes: number,
   metric?: HeatMetricConfig,
+  range?: { from: string; to: string },
 ): { query: string; valueField: string; scale: number; isArray: boolean } {
-  const fromStr = `now()-${analyzeDays}d`;
+  const fromStr = range?.from ?? `now()-${analyzeDays}d`;
   const intervalStr = `${datapointMinutes}m`;
 
   // For timeseries metrics (services, hosts, k8s, etc.) — timeseries command returns val as an array
@@ -293,10 +295,10 @@ function buildEntitySparklineQuery(
       : `val=${metric?.aggregation ?? (["dt.service.request.count", "dt.service.request.failure_count"].includes(metricKey) ? "sum" : "avg")}(${dimensionMetricKey(metricKey)})`;
   return {
     query: [
-      `timeseries ${aggregation}, from:${fromStr}, to:now(), interval:${intervalStr}, by:{${row.dimensionField}}`,
+      `timeseries ${aggregation}, from:${fromStr}, to:${range?.to ?? "now()"}, interval:${intervalStr}, by:{${row.dimensionField}}`,
       `| filter toString(${row.dimensionField}) == ${JSON.stringify(row.dimensionValue)}`,
       ...(isServiceRate || denominator ? ["| fieldsAdd val=if(requests[] > 0, failures[] * 100.0 / requests[])"] : []),
-      `| fields val`,
+      `| fields val, timeframe, interval`,
     ].join("\n"),
     valueField: "val",
     scale,
@@ -317,20 +319,28 @@ async function fetchEntitySparkline(query: string, valueField: string, scale: nu
   return records.map((r) => r[valueField] == null ? Number.NaN : Number(r[valueField]) * scale);
 }
 
-async function fetchRowSparkline(metricKey: string, metricLabel: string, cfg: EntityConfig, row: EntityRow, days: number, minutes: number, metric: HeatMetricConfig | undefined, execute: DetailQuery): Promise<number[]> {
-  if (cfg.queryType !== "frontend") {
+async function fetchRowSparkline(metricKey: string, metricLabel: string, cfg: EntityConfig, row: EntityRow, days: number, minutes: number, metric: HeatMetricConfig | undefined, execute: DetailQuery, selectedEnd?: string): Promise<number[]> {
+  if (cfg.queryType !== "frontend" && !selectedEnd) {
     const { query, valueField, scale, isArray } = buildEntitySparklineQuery(metricKey, cfg, row, days, minutes, metric);
     return fetchEntitySparkline(query, valueField, scale, isArray, execute);
   }
   const bucketMs = minutes * 60000;
-  const endMs = Math.floor(Date.now() / bucketMs) * bucketMs;
+  const endMs = Math.floor((selectedEnd ? resolveDqlTimeframeEnd(selectedEnd) : Date.now()) / bucketMs) * bucketMs;
   const count = Math.floor(days * 86400000 / bucketMs);
   const chunks = dqlHistoryChunks(endMs - count * bucketMs, endMs, bucketMs);
   const results = await Promise.all(chunks.map(async chunk => {
     const from = JSON.stringify(new Date(chunk.startMs).toISOString());
     const to = JSON.stringify(new Date(chunk.endMs).toISOString());
-    const query = buildFrontendHistoryQuery(metricKey, metricLabel, row.dimensionField, row.dimensionValue, from, to, `${minutes}m`, metric?.appScope);
-    return parseDeepDiveChunk(await execute(query, true), chunk.startMs, chunk.endMs, bucketMs);
+    if (cfg.queryType === "frontend") {
+      const query = buildFrontendHistoryQuery(metricKey, metricLabel, row.dimensionField, row.dimensionValue, from, to, `${minutes}m`, metric?.appScope);
+      return parseDeepDiveChunk(await execute(query, true), chunk.startMs, chunk.endMs, bucketMs);
+    }
+    const built = buildEntitySparklineQuery(metricKey, cfg, row, days, minutes, metric, { from, to });
+    const records = (await execute(built.query, true)).map(record => ({
+      ...record,
+      value: Array.isArray(record.val) ? record.val.map(value => typeof value === "number" ? value * built.scale : value) : record.val,
+    }));
+    return parseDeepDiveChunk(records, chunk.startMs, chunk.endMs, bucketMs);
   }));
   return results.flat().map(value => value ?? Number.NaN);
 }
@@ -371,9 +381,11 @@ interface EntityDiagnoseOverlayProps {
   color?: string;
   effectiveHigherIsBetter: boolean;
   onClose: () => void;
+  historyControl?: React.ReactNode;
+  selectedRangeSegments?: React.ReactNode;
 }
 
-function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, entityField, entityName, from, to, rawValue, sparkline, color = "#4589FF", effectiveHigherIsBetter, onClose }: EntityDiagnoseOverlayProps) {
+function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, entityField, entityName, from, to, rawValue, sparkline, color = "#4589FF", effectiveHigherIsBetter, onClose, historyControl, selectedRangeSegments }: EntityDiagnoseOverlayProps) {
   const valid = sparkline.filter((v) => isFinite(v) && v != null);
   const mean = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0;
   const std = valid.length > 1 ? Math.sqrt(valid.reduce((a, v) => a + (v - mean) ** 2, 0) / valid.length) : 0;
@@ -522,7 +534,7 @@ function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, ent
       <div onMouseDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; dDragRef.current = { startX: e.clientX, startY: e.clientY, startL: dPos.x, startT: dPos.y }; }} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, cursor: "move" }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-            <div style={{ fontSize: 16, fontWeight: 700, color: "#fff" }}>🩺 Diagnose</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: "#fff" }}>🩺 Diagnose</div>{historyControl}
             <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 10, background: `${severityColor[panelSeverity]}20`, color: severityColor[panelSeverity], letterSpacing: "0.5px", textTransform: "uppercase" as const }}>{severityLabel[panelSeverity]}</span>
           </div>
           <div style={{ fontSize: 12, color: "rgba(255,255,255,0.5)" }}>{label}</div>
@@ -536,6 +548,7 @@ function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, ent
         {execSummary}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8, overflowY: "auto", paddingRight: 4, ...(dSizeH > 0 ? { flex: 1 } : { maxHeight: "50vh" }) }}>
+        {selectedRangeSegments}
         {diagnoseScenarios.map(s => (
           <div key={s.id} style={{ padding: "10px 12px", background: "rgba(255,255,255,0.04)", borderRadius: 8, borderLeft: `3px solid ${diagSc[s.status]}` }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
@@ -564,6 +577,30 @@ function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, ent
   );
 }
 
+function EntityDiagnoseSegments({ fetchGeo, fetchBrowser, first, second }: {
+  fetchGeo: (pct: string, days: number) => Promise<DimSlice[]>;
+  fetchBrowser: (pct: string, days: number) => Promise<DimSlice[]>;
+  first: string; second: string;
+}) {
+  const [result, setResult] = useState<[DimSlice[], DimSlice[]] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchGeo("P50", 30), fetchBrowser("P50", 30)])
+      .then(data => { if (active) setResult(data); })
+      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+    return () => { active = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const leading = (slices: DimSlice[]) => {
+    const top = [...slices].sort((a, b) => b.value - a.value)[0];
+    return top ? `${top.name}: ${top.value.toLocaleString()}` : "No data";
+  };
+  return <div style={{ padding: "10px 12px", background: "rgba(255,255,255,0.04)", borderRadius: 8 }}>
+    <strong>Selected-range dimensions</strong>
+    {error ? <div role="alert">{error}</div> : !result ? <div>Loading…</div> : <div>{first}: {leading(result[0])}<br />{second}: {leading(result[1])}</div>}
+  </div>;
+}
+
 // ─── Entity Cost / Baseline Overlay ──────────────────────────────────────────
 
 interface EntityCostBaselineProps {
@@ -575,9 +612,10 @@ interface EntityCostBaselineProps {
   panel: "cost" | "baseline";
   onClose: () => void;
   onOpenPanel?: (p: "cost" | "baseline") => void;
+  historyControl?: React.ReactNode;
 }
 
-function EntityCostBaselineOverlay({ label, rawValue, sparkline, color = "#4589FF", effectiveHigherIsBetter, panel, onClose, onOpenPanel }: EntityCostBaselineProps) {
+function EntityCostBaselineOverlay({ label, rawValue, sparkline, color = "#4589FF", effectiveHigherIsBetter, panel, onClose, onOpenPanel, historyControl }: EntityCostBaselineProps) {
   const valid = sparkline.filter((v) => isFinite(v) && v != null);
   const mean = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0;
   const std = valid.length > 1 ? Math.sqrt(valid.reduce((a, v) => a + (v - mean) ** 2, 0) / valid.length) : 0;
@@ -688,7 +726,7 @@ function EntityCostBaselineOverlay({ label, rawValue, sparkline, color = "#4589F
 
   return createPortal(
     <PopupWindow ref={cbContRef} style={{ position: "fixed", left: cbPos.x, top: cbPos.y, zIndex: 100010, background: "rgba(20,24,46,0.98)", border: `1px solid ${color}40`, borderRadius: 12, padding: "24px 28px", width: cbSizeW > 0 ? cbSizeW : 480, ...(cbSizeH > 0 ? { height: cbSizeH } : {}), boxShadow: "0 8px 40px rgba(0,0,0,0.5)", userSelect: "none", display: "flex", flexDirection: "column" }}>
-      <div onMouseDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; cbDragRef.current = { startX: e.clientX, startY: e.clientY, startL: cbPos.x, startT: cbPos.y }; }} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, cursor: "move" }}>
+      {historyControl}<div onMouseDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; cbDragRef.current = { startX: e.clientX, startY: e.clientY, startL: cbPos.x, startT: cbPos.y }; }} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, cursor: "move" }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
             <div style={{ fontSize: 16, fontWeight: 700, color: "#fff" }}>{titles[panel]}</div>
@@ -966,10 +1004,11 @@ interface EntityAnomalyOverlayProps {
   color?: string;
   effectiveHigherIsBetter: boolean;
   onClose: () => void;
+  historyControl?: React.ReactNode;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-function EntityAnomalyOverlay({ label, rawValue, sparkline, color = "#4589FF", effectiveHigherIsBetter: _hib, onClose }: EntityAnomalyOverlayProps) {
+function EntityAnomalyOverlay({ label, rawValue, sparkline, color = "#4589FF", effectiveHigherIsBetter: _hib, onClose, historyControl }: EntityAnomalyOverlayProps) {
   const valid = sparkline.filter((v) => isFinite(v) && v != null);
   const mean = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0;
   const std = valid.length > 1 ? Math.sqrt(valid.reduce((a, v) => a + (v - mean) ** 2, 0) / valid.length) : 0;
@@ -1001,7 +1040,7 @@ function EntityAnomalyOverlay({ label, rawValue, sparkline, color = "#4589FF", e
 
   return createPortal(
     <PopupWindow ref={anContRef} style={{ position: "fixed", left: anPos.x, top: anPos.y, zIndex: 100010, background: "rgba(20,24,46,0.98)", border: `1px solid ${color}40`, borderRadius: 12, padding: "24px 28px", width: anSizeW > 0 ? anSizeW : 480, ...(anSizeH > 0 ? { height: anSizeH } : {}), boxShadow: "0 8px 40px rgba(0,0,0,0.5)", userSelect: "none", display: "flex", flexDirection: "column" }}>
-      <div onMouseDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; anDragRef.current = { startX: e.clientX, startY: e.clientY, startL: anPos.x, startT: anPos.y }; }} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, cursor: "move" }}>
+      {historyControl}<div onMouseDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; anDragRef.current = { startX: e.clientX, startY: e.clientY, startL: anPos.x, startT: anPos.y }; }} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12, cursor: "move" }}>
         <div style={{ minWidth: 0, flex: 1, marginRight: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4, flexWrap: "wrap" as const }}>
             <div style={{ fontSize: 16, fontWeight: 700, color: "#fff" }}>&#x1F50D; Anomaly Detection</div>
@@ -1098,11 +1137,11 @@ function FtrPill({ id, settings, children }: { id: FtrPillId; settings?: FtrPill
   return <>{children}</>;
 }
 
-function FtrPillGroup({ settings, children }: { settings?: FtrPillSettings; children: React.ReactNode }) {
+function FtrPillGroup({ settings, children, singleLine = false }: { settings?: FtrPillSettings; children: React.ReactNode; singleLine?: boolean }) {
   const { order } = resolveFtrPills(settings);
   const pills = React.Children.toArray(children).filter((child): child is React.ReactElement<{ id: FtrPillId }> => React.isValidElement<{ id: FtrPillId }>(child));
   pills.sort((a, b) => order.indexOf(a.props.id) - order.indexOf(b.props.id));
-  return <div style={{ minWidth: 0, display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 4 }}>{pills}</div>;
+  return <div style={{ minWidth: 0, display: "flex", flexWrap: singleLine ? "nowrap" : "wrap", justifyContent: "flex-end", gap: 4 }}>{pills}</div>;
 }
 
 export async function resolveDeepDiveTarget(candidate: DeepDiveCandidate, from: string, to: string, historyEnd: number, bucketMs: number, execute: DetailQuery = executeDetailQuery): Promise<DeepDiveTarget | undefined> {
@@ -1293,8 +1332,8 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
   const execute = useDetailQuery();
   const [sessionCounts, setSessionCounts] = useState<{ query: string; counts?: Map<string, number>; error?: string } | null>(null);
   const errorRatePersona = (["digital", "mobile"] as const).find(persona => {
-    const builtIn = DEFAULT_HEAT_METRICS[persona].find(item => item.label === "Error Rate");
-    return !!builtIn && metric.label === "Error Rate" && metric.dqlQuery === builtIn.dqlQuery && metric.drilldownQuery === builtIn.drilldownQuery;
+    const builtIn = DEFAULT_HEAT_METRICS[persona].find(item => item.label === "Errors per Active Session-Minute");
+    return !!builtIn && metric.label === builtIn.label && metric.dqlQuery === builtIn.dqlQuery && metric.drilldownQuery === builtIn.drilldownQuery;
   });
   const sessionQuery = errorRatePersona && parsedRows?.length
     ? buildErrorRateSessionCountQuery(parsedRows.map(row => row.displayName), activeRange.from, activeRange.to, errorRatePersona === "mobile")
@@ -1330,11 +1369,9 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
     { type: "impact", label: "Impact", color: "#a78bfa", rgb: "139,92,246", opacity: "0.08" },
     { type: "anomaly", label: "Anomaly", color: "#f87171", rgb: "239,68,68", opacity: "0.08" },
   ];
-  const fmt = makeMetricFmt(metric.displayUnit);
+  const fmt = makeDqlMetricFmt(metric);
   const higherIsBetter = isHigherBetter(metric.metricKey, metric.label);
-  const formatValue = (value: number) => metric.displaySuffix?.trim()
-    ? `${Number.isInteger(value) ? value : parseFloat(value.toFixed(2))}${metric.displaySuffix.trim()}`
-    : fmt(value);
+  const formatValue = fmt;
 
   return <>
     {createPortal(
@@ -1353,16 +1390,17 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
             <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.4)", fontSize: 18, cursor: "pointer", padding: "0 4px", lineHeight: 1 }}>✕</PopupCloseButton>
           </div>
         </div>
-        <div style={{ overflowY: "auto", padding: "12px 16px" }}>
+        <div style={{ overflow: "auto", padding: "12px 16px" }}>
+          <div style={errorRatePersona ? { minWidth: "max-content", display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 150px 70px max-content", columnGap: 8 } : undefined}>
           {result.isLoading && <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 13 }}>Querying dimension breakdown…</div>}
           {result.isError && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Query failed: {result.error.message}</div>}
           {result.isSuccess && rows === null && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Drill-down query must return a text displayName and numeric value for each row.</div>}
           {result.isSuccess && rows?.length === 0 && <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this metric in the selected timeframe.</div>}
           {errorRatePersona && rows && rows.length > 0 && <>
-            <div style={{ display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 150px 100px minmax(0, 2fr)", gap: 8, color: "rgba(255,255,255,0.5)", fontSize: 11, paddingBottom: 4 }}>
-              <span>Application</span><span style={{ textAlign: "right" }}>Error Rate</span><span style={{ textAlign: "right" }} title="Distinct sessions with real-user events in the selected range">Sessions</span><span />
+            <div style={{ display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", color: "rgba(255,255,255,0.5)", fontSize: 11, paddingBottom: 4 }}>
+              <span>Application</span><span style={{ textAlign: "right" }}>Errors / Session-Min</span><span style={{ textAlign: "right" }} title="Distinct sessions with real-user events in the selected range">Sessions</span><span />
             </div>
-            {currentSessionCounts?.error && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Session counts unavailable: {currentSessionCounts.error}</div>}
+            {currentSessionCounts?.error && <div role="alert" style={{ gridColumn: "1 / -1", color: "#F87171", fontSize: 12 }}>Session counts unavailable: {currentSessionCounts.error}</div>}
           </>}
           {result.isSuccess && rows?.map((row, i) => {
             const errorRow = !!errorFrontend && row.frontend === errorFrontend && row.errorType !== undefined;
@@ -1381,11 +1419,11 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
               ? { converted: row.numerator, sessions: row.denominator }
               : undefined;
             return (
-              <div key={i} style={{ display: "grid", gridTemplateColumns: errorRatePersona ? "minmax(120px, 1fr) 150px 100px minmax(0, 2fr)" : "minmax(120px, 1fr) 88px minmax(0, 2fr)", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
+              <div key={i} style={{ display: "grid", gridColumn: errorRatePersona ? "1 / -1" : undefined, gridTemplateColumns: errorRatePersona ? "subgrid" : "minmax(120px, 1fr) 88px minmax(0, 2fr)", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
                 <span style={{ minWidth: 0, fontSize: 13, color: "#C9D8F0", overflowWrap: "anywhere" }}>{row.displayName}</span>
                 <span style={{ fontSize: 13, fontWeight: 700, color: valueColor, textAlign: "right", whiteSpace: "nowrap" }}>{formatValue(row.value)}</span>
                 {errorRatePersona && <span style={{ fontSize: 12, color: "#C9D8F0", textAlign: "right" }}>{currentSessionCounts?.counts ? (currentSessionCounts.counts.get(row.displayName) ?? 0).toLocaleString() : "—"}</span>}
-                <FtrPillGroup settings={ftrPills}>
+                <FtrPillGroup settings={ftrPills} singleLine={!!errorRatePersona}>
                   <FtrPill id="open" settings={ftrPills}>{linkTemplate ? <FtrLinkButton template={linkTemplate} row={row.displayName} /> : mobile && canDrill
                     ? <button
                       onClick={() => window.open(appendTfToUrl(`${getEnvironmentUrl()}/ui/apps/${errorRow ? "dynatrace.error.inspector/all" : "dynatrace.experience.vitals"}`, buildTfParam(activeRange.from, activeRange.to)), "_blank", "noopener,noreferrer")}
@@ -1412,6 +1450,7 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
           })}
           {!!errorFrontend && result.isSuccess && rows?.some(row => row.frontend !== errorFrontend || row.errorType === undefined) && <div role="alert" style={{ fontSize: 11, color: "#F87171", marginTop: 10 }}>Drill pills are unavailable for rows without a valid frontend and error type.</div>}
           {isBuiltInRowQuery(metric, "network") && result.isSuccess && rows?.some(row => !/^HOST-[0-9A-Fa-f]{16}$/.test(row.entityId ?? "")) && <div role="alert" style={{ fontSize: 11, color: "#F87171", marginTop: 10 }}>Some rows have no valid host ID; host topology and automatic traffic cannot be scoped for those rows.</div>}
+          </div>
         </div>
       </PopupWindow>
     </div>,
@@ -1426,9 +1465,9 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
       errorType: activeDrill.errorType,
     }} onClose={() => setActiveDrill(null)} />}
     {activeDrill && activeDrill.type !== "impact" && (activeDrill.type === "forecast" || activeDrill.type === "heatmap" || activeDrill.type === "dimension"
-      ? <DqlSharedPanel key={`${activeDrill.type}:${activeDrill.label}`} type={activeDrill.type} label={activeDrill.label} context={{ metric, row: activeDrill.frontend, mobileSession, errorFrontend, errorType: activeDrill.errorType, from: activeRange.from, to: activeRange.to }} onClose={() => setActiveDrill(null)} />
+      ? <DqlSharedPanel key={`${activeDrill.type}:${activeDrill.label}:${activeRange.from}:${activeRange.to}`} type={activeDrill.type} label={activeDrill.label} context={{ metric, row: activeDrill.frontend, mobileSession, errorFrontend, errorType: activeDrill.errorType, from: activeRange.from, to: activeRange.to }} onClose={() => setActiveDrill(null)} />
       : <MobileSessionDrillPanel key={`${activeDrill.type}:${activeDrill.label}`} type={activeDrill.type} personaLabel={personaLabel} frontend={activeDrill.frontend} errorType={activeDrill.errorType} from={activeRange.from} to={activeRange.to} context={{ metric, row: activeDrill.frontend, mobileSession, errorFrontend, errorType: activeDrill.errorType, from: activeRange.from, to: activeRange.to }} onClose={() => setActiveDrill(null)} />)}
-    {deepDiveTarget && <DeepDivePanel metrics={heatMetrics} candidates={[{ metric, bucketIndex: activeBucketIndex, score: 0 }]} target={deepDiveTarget} from={activeRange.from} to={activeRange.to} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} analysisDays={analysisDays} onClose={() => setDeepDiveTarget(null)} />}
+    {deepDiveTarget && <DeepDivePanel metrics={heatMetrics} candidates={[{ metric, bucketIndex: activeBucketIndex, score: 0 }]} target={deepDiveTarget} from={activeRange.from} to={activeRange.to} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} configurableAnalysis onClose={() => setDeepDiveTarget(null)} />}
     {skill && <FtrSkillPanel context={skill} onClose={() => setSkill(null)} />}
     {simulation && <SimulationPanel key={simulation.target.label} context={simulation} onClose={() => setSimulation(null)} />}
   </>;
@@ -1455,6 +1494,8 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
   const [entitySparkline, setEntitySparkline] = useState<number[] | null>(null);
   const [sparklineLoading, setSparklineLoading] = useState(false);
   const [sparklineError, setSparklineError] = useState<string | null>(null);
+  const [historyDays, setHistoryDays] = useState(30);
+  const historyRequest = useRef(0);
   const [heatmapPos, setHeatmapPos] = useState({ x: 280, y: 120 });
   const heatmapDragRef = React.useRef<{ startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
 
@@ -1463,18 +1504,26 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
   function openChip(type: "forecast" | "diagnose" | "baseline" | "heatmap" | "dimension" | "impact" | "anomaly", row: EntityRow) {
     if (!cfg) return;
     setActiveChip({ type, row });
+    setHistoryDays(30);
     if (type === "dimension" || type === "heatmap" || type === "impact") return;
+    loadEntityHistory(type, row, 30);
+  }
+
+  function loadEntityHistory(type: ChipModal["type"], row: EntityRow, days: number) {
+    if (!cfg) return;
+    const request = ++historyRequest.current;
     setEntitySparkline(null);
     setSparklineError(null);
     setSparklineLoading(true);
-    fetchRowSparkline(metricKey, metricLabel, cfg, row, 30, 15, selectedMetric, execute)
+    fetchRowSparkline(metricKey, metricLabel, cfg, row, days, type === "forecast" ? 15 : 60, selectedMetric, execute, type === "forecast" ? undefined : activeRange.to)
       .then((data) => {
+        if (request !== historyRequest.current) return;
         const valid = data.filter(Number.isFinite);
         if (valid.length) setEntitySparkline(valid);
         else setSparklineError("No history is available for this dimension.");
       })
-      .catch((e) => { setSparklineError(String(e)); })
-      .finally(() => setSparklineLoading(false));
+      .catch((e) => { if (request === historyRequest.current) setSparklineError(String(e)); })
+      .finally(() => { if (request === historyRequest.current) setSparklineLoading(false); });
   }
 
   function makeGetRequeryData(row: EntityRow) {
@@ -1485,15 +1534,16 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
   }
 
   function makeGetHeatmapData(row: EntityRow) {
-    return async (days: number): Promise<{ values: number[]; bucketMs: number; unit?: string }> => {
+    return async (days: number): Promise<{ values: number[]; bucketMs: number; unit?: string; startMs?: number }> => {
       if (!cfg) return { values: [], bucketMs: 3600000 };
-      const values = (await fetchRowSparkline(metricKey, metricLabel, cfg, row, days, 60, selectedMetric, execute)).filter(Number.isFinite);
+      const endMs = Math.floor(resolveDqlTimeframeEnd(activeRange.to) / 3600000) * 3600000;
+      const values = await fetchRowSparkline(metricKey, metricLabel, cfg, row, days, 60, selectedMetric, execute, activeRange.to);
       const unit = cfg.valueUnit;
-      return { values, bucketMs: 3600000, unit };
+      return { values, bucketMs: 3600000, unit, startMs: endMs - days * 86400000 };
     };
   }
 
-  function makeDimensionFetchers(row: EntityRow) {
+  function makeDimensionFetchers(row: EntityRow, selectedRange?: { from: string; to: string }) {
     if (!cfg) throw new Error("Metric dimensions are unavailable.");
     const firstField = selectedMetric?.drilldownDimensionFirstField?.trim() || (cfg.queryType === "frontend" ? FRONTEND_CHART_DIMENSIONS.firstField : "");
     const secondField = selectedMetric?.drilldownDimensionSecondField?.trim() || (cfg.queryType === "frontend" ? FRONTEND_CHART_DIMENSIONS.secondField : "");
@@ -1504,12 +1554,13 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
     const metric = selectedMetric ?? fallbackMetric;
     const additive = metric.type !== "ratio" && metric.aggregation === "sum";
     if (!frontend) {
-      const fetch = async (field: string): Promise<DimSlice[]> => {
+      const fetch = async (field: string, days: number): Promise<DimSlice[]> => {
         if (!field) throw new Error("Configure both Dimension popup chart fields in metric settings.");
-        const query = buildMetricDimensionQuery(metric, row.dimensionField, row.dimensionValue, field, activeRange.from, activeRange.to, metricScale(metric, cfg));
+        const range = selectedRange ?? analysisWindow(activeRange.to, days);
+        const query = buildMetricDimensionQuery(metric, row.dimensionField, row.dimensionValue, field, range.from, range.to, metricScale(metric, cfg));
         return parseMetricDimensionRecords(await execute(query, true), additive);
       };
-      return { fetchGeo: () => fetch(firstField), fetchBrowser: () => fetch(secondField), firstField, secondField, additive };
+      return { fetchGeo: (_: string, days: number) => fetch(firstField, days), fetchBrowser: (_: string, days: number) => fetch(secondField, days), firstField, secondField, additive };
     }
     const lbl = metricLabel.toUpperCase();
     const vitalMap: Array<[RegExp, string, number]> = [
@@ -1532,8 +1583,9 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       const aggFn = isNaN(p) ? `avg(${conv}(${field}))` : `percentile(${conv}(${field}), ${p})`;
       return divisor !== 1 ? `${aggFn} / ${divisor}` : aggFn;
     };
-    const baseFilter = `fetch user.events, from: now()-7d${metric.appScope ? `\n| filter frontend.name == ${JSON.stringify(metric.appScope)}` : ""}\n| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)\n| filter isNotNull(${row.dimensionField}) and toString(${frontendDimensionExpression(row.dimensionField)}) == ${JSON.stringify(row.dimensionValue)}`;
-    const fetch = async (pct: string, field: string, limit: number): Promise<DimSlice[]> => {
+    const fetch = async (pct: string, field: string, limit: number, days: number): Promise<DimSlice[]> => {
+        const range = selectedRange ?? analysisWindow(activeRange.to, days);
+        const baseFilter = `fetch user.events, from:${range.from}, to:${range.to}${metric.appScope ? `\n| filter frontend.name == ${JSON.stringify(metric.appScope)}` : ""}\n| filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)\n| filter isNotNull(${row.dimensionField}) and toString(${frontendDimensionExpression(row.dimensionField)}) == ${JSON.stringify(row.dimensionValue)}`;
         const expression = frontendDimensionExpression(field);
         const metricExpr = vitalField ? `, avgVal = ${buildExpr(pct, vitalField, vitalDivisor)}` : isDuration ? `, avgVal = ${buildExpr(pct, "duration", 10000000, true)}` : "";
         let q: string;
@@ -1545,7 +1597,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
         const recs = await execute(q);
         return parseFrontendDimensionRecords(recs, unit);
     };
-    return { fetchGeo: (pct: string) => fetch(pct, firstField, 8), fetchBrowser: (pct: string) => fetch(pct, secondField, 6), firstField, secondField, additive: true };
+    return { fetchGeo: (pct: string, days: number) => fetch(pct, firstField, 8, days), fetchBrowser: (pct: string, days: number) => fetch(pct, secondField, 6, days), firstField, secondField, additive: true };
   }
 
   const onHeatmapDragStart = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1765,7 +1817,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       {deepDiveTarget && (() => {
         const metric = heatMetrics.find(item => item.label === metricLabel) ?? { label: metricLabel, metricKey, aggregation: "avg" as const };
         const metrics = heatMetrics.length ? heatMetrics : [metric];
-        return <DeepDivePanel metrics={metrics} candidates={[{ metric, bucketIndex: activeBucketIndex, score: 0 }]} target={deepDiveTarget} from={activeRange.from} to={activeRange.to} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} analysisDays={analysisDays} onClose={() => setDeepDiveTarget(null)} />;
+        return <DeepDivePanel metrics={metrics} candidates={[{ metric, bucketIndex: activeBucketIndex, score: 0 }]} target={deepDiveTarget} from={activeRange.from} to={activeRange.to} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} configurableAnalysis onClose={() => setDeepDiveTarget(null)} />;
       })()}
 
       {/* Forecast modal */}
@@ -1822,6 +1874,11 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
             sparkline={entitySparkline.length > 0 ? entitySparkline : [chipRow.avgValue]}
             color="#4589FF"
             effectiveHigherIsBetter={higherIsBetter}
+            historyControl={<AnalysisWindowControl days={historyDays} onChange={days => { setHistoryDays(days); loadEntityHistory("diagnose", chipRow, days); }} />}
+            selectedRangeSegments={(() => {
+              const { fetchGeo, fetchBrowser, firstField, secondField } = makeDimensionFetchers(chipRow, activeRange);
+              return <EntityDiagnoseSegments key={`${chipRow.dimensionValue}:${activeRange.from}:${activeRange.to}`} fetchGeo={fetchGeo} fetchBrowser={fetchBrowser} first={selectedMetric?.drilldownDimensionFirstLabel || firstField || "First dimension"} second={selectedMetric?.drilldownDimensionSecondLabel || secondField || "Second dimension"} />;
+            })()}
             onClose={() => setActiveChip(null)}
           />
         ) : null
@@ -1848,6 +1905,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
             color="#4589FF"
             effectiveHigherIsBetter={higherIsBetter}
             panel="baseline"
+            historyControl={<AnalysisWindowControl days={historyDays} onChange={days => { setHistoryDays(days); loadEntityHistory("baseline", chipRow, days); }} />}
             onClose={() => setActiveChip(null)}
           />
         ) : null
@@ -1856,6 +1914,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       {/* Heatmap panel */}
       {activeChip?.type === "heatmap" && chipRow && cfg && (
         <KpiHeatmapPanel
+          key={`${chipRow.dimensionField}:${chipRow.dimensionValue}:${activeRange.to}`}
           label={chipLabel}
           color="#4589FF"
           pos={heatmapPos}
@@ -1873,20 +1932,21 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
         const secondTitle = selectedMetric?.drilldownDimensionSecondLabel?.trim() || (frontend && secondField === FRONTEND_CHART_DIMENSIONS.secondField ? "Browser" : secondField || "Second dimension");
         return (
           <DimensionModal
-            key={`${chipRow.dimensionField}:${chipRow.dimensionValue}:${firstField}:${secondField}`}
+            key={`${chipRow.dimensionField}:${chipRow.dimensionValue}:${firstField}:${secondField}:${activeRange.from}:${activeRange.to}`}
             label={chipLabel}
             color="#4589FF"
             onClose={() => setActiveChip(null)}
             fetchGeo={fetchGeo}
             fetchBrowser={fetchBrowser}
             strictData
+            configurableAnalysis
             firstTitle={firstTitle}
             secondTitle={secondTitle}
             displayMode={frontend || additive ? "pie" : "bars"}
             showPercentileSelector={frontend}
             formatValue={value => selectedMetric?.displayUnit ? makeMetricFmt(selectedMetric.displayUnit)(value) : formatVal(value, cfg.valueUnit)}
             showValues={!frontend && additive}
-            description={frontend ? "Event-count shares · last 7 days" : additive ? `Share of displayed metric values · selected ${timeScope} (top 8)` : `Metric values · bar length shows magnitude · selected ${timeScope} (top 8)`}
+            description={frontend ? "Event-count shares" : additive ? "Share of displayed metric values (top 8)" : "Metric values · bar length shows magnitude (top 8)"}
           />
         );
       })()}
@@ -1930,6 +1990,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
             sparkline={entitySparkline.length > 0 ? entitySparkline : [chipRow.avgValue]}
             color="#f87171"
             effectiveHigherIsBetter={higherIsBetter}
+            historyControl={<AnalysisWindowControl days={historyDays} onChange={days => { setHistoryDays(days); loadEntityHistory("anomaly", chipRow, days); }} />}
             onClose={() => setActiveChip(null)}
           />
         ) : null

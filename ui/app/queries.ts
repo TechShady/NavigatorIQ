@@ -43,6 +43,7 @@ export function dimensionMetricKey(value: string): string {
 function applicationFilterField(metric: HeatMetricConfig): string | undefined {
   const configured = metric.appFilterField?.trim();
   if (configured) return configured;
+  if (isFrontendSessionErrorRateQuery(metric.dqlQuery)) return "frontend.name";
   return /^\s*fetch\s+user\.events(?:\s|,|$)/i.test(metric.dqlQuery ?? "") ? "frontend.name" : undefined;
 }
 
@@ -55,7 +56,7 @@ export function scopeDigitalMetrics(metrics: HeatMetricConfig[], appName: string
     if (custom) {
       const field = applicationFilterField(metric);
       const validField = !!field && /^[a-zA-Z_]\w*(?:\.\w+)*$/.test(field);
-      if (!validField || !supportsAppFilter(metric.dqlQuery)) {
+      if (!validField || (!supportsAppFilter(metric.dqlQuery) && !isFrontendSessionErrorRateQuery(metric.dqlQuery))) {
         unavailable.push(metric.label);
         continue;
       }
@@ -73,20 +74,20 @@ function supportsMobileFilter(query: string | undefined): boolean {
     || (supportsAppFilter(query) && /^\s*fetch\s+user\.(?:events|sessions)\b/i.test(query ?? ""));
 }
 
-function isMobileFrontendErrorRateQuery(query: string | undefined): boolean {
+export function isFrontendSessionErrorRateQuery(query: string | undefined): boolean {
   if (!query) return false;
-  const [command, ...pipeline] = query.trim().split(/\r?\n\s*\|\s*/);
-  const aggregation = /^\s*timeseries\s+\{\s*errors\s*=\s*sum\(\s*dt\.frontend\.error\.count\s*,\s*rate\s*:\s*1m\s*,\s*default\s*:\s*0(?:\s*,\s*scalar\s*:\s*true)?\s*,\s*filter\s*:\s*error\.type\s*!=\s*"crash"\s*\)\s*,\s*activeSessions\s*=\s*avg\(\s*dt\.frontend\.session\.active\.estimated_count\s*,\s*default\s*:\s*0(?:\s*,\s*scalar\s*:\s*true)?\s*\)\s*\}/i;
-  const mobileErrorFilter = /filter\s*:\s*\(\s*startsWith\s*\(\s*toString\s*\(\s*dt\.rum\.application\.entity\s*\)\s*,\s*"MOBILE_APPLICATION-"\s*\)\s+and\s+dt\.rum\.user_type\s*!=\s*"synthetic"\s+and\s+isNotNull\s*\(\s*dt\.rum\.user_type\s*\)\s+and\s+\$\{appFilter\}(?:\s+and\s+frontend\.name\s*==\s*(?:\$\{row\}|"(?:[^"\\]|\\.)*"))?\s*\)/i;
-  const normalizedValue = /^fieldsAdd\s+value\s*=\s*coalesce\s*\(\s*if\s*\(\s*activeSessions(?:\[\])?\s*>\s*0\s*,\s*errors(?:\[\])?\s*\*\s*1000\.0\s*\/\s*activeSessions(?:\[\])?\s*,\s*else\s*:\s*0\.0\s*\)\s*,\s*0\.0\s*\)$/i;
-  const supportedPipelines = /^(?:fields\s+displayName\s*=\s*frontend\.name\s*,\s*value|sort\s+value\s+desc|limit\s+50)$/i;
-  return aggregation.test(command) && mobileErrorFilter.test(command)
-    && pipeline.length > 0 && normalizedValue.test(pipeline[0].trim())
-    && pipeline.slice(1).every(part => supportedPipelines.test(part.trim()));
+  return /^\s*timeseries\s+\{\s*errors=sum\(dt\.frontend\.error\.count, rate:1m, default:0, filter:error\.type != "crash"\),\s*activeSessions=countDistinct\(dt\.frontend\.session\.active\.estimated_count, default:0\)\s*\}/.test(query)
+    && /filter:\(startsWith\(toString\(dt\.rum\.application\.entity\), "(?:MOBILE_)?APPLICATION-"\) and dt\.rum\.user_type != "synthetic" and isNotNull\(dt\.rum\.user_type\) and \$\{appFilter\}(?: and frontend\.name == (?:\$\{row\}|"(?:[^"\\]|\\.)*"))?\)/.test(query)
+    && query.includes("| fieldsAdd samples=iCollectArray(record(ts=getStart(timeframe)+iIndex()*interval, errors=coalesce(errors[], 0), active=coalesce(activeSessions[], 0)))\n| expand samples")
+    && !/\|\s*(?:append|join|lookup)\b/i.test(query);
+}
+
+export function isMobileFrontendErrorRateQuery(query: string | undefined): boolean {
+  return isFrontendSessionErrorRateQuery(query) && (query ?? "").includes('"MOBILE_APPLICATION-"');
 }
 
 function supportsMetricAppFilter(query: string | undefined, metric: HeatMetricConfig): boolean {
-  return metric.appScopeType === "mobile" ? supportsMobileFilter(query) : supportsAppFilter(query);
+  return metric.appScopeType === "mobile" ? supportsMobileFilter(query) : supportsAppFilter(query) || isFrontendSessionErrorRateQuery(query);
 }
 
 function hasConflictingMobileTypeFilter(query: string): boolean {
@@ -185,9 +186,10 @@ function applyMobileAppFilter(query: string, metric: HeatMetricConfig): string {
 }
 
 function applyAppFilter(query: string, metric: HeatMetricConfig): string {
+  if (!metric.appScope && isFrontendSessionErrorRateQuery(query)) return query.replace(/ and \$\{appFilter\}/g, "");
   if (metric.appScopeType === "mobile") return applyMobileAppFilter(query, metric);
   if (!metric.appScope) return query.replace(/\$\{appFilter\}/g, "true");
-  if (!supportsAppFilter(query)) throw new Error(`A safely applicable application filter is required for ${metric.label}.`);
+  if (!supportsAppFilter(query) && !isFrontendSessionErrorRateQuery(query)) throw new Error(`A safely applicable application filter is required for ${metric.label}.`);
   const filter = appFilter(metric);
   if (query.includes("${appFilter}")) return query.replace(/\$\{appFilter\}/g, () => filter);
   const field = applicationFilterField(metric);
@@ -797,9 +799,35 @@ export function buildCustomHeatQuery(metrics: HeatMetricConfig[], from: string, 
   return `timeseries\n${fields},\n    interval:${interval}, from:${from}, to:${to}${scope ? `, filter:frontend.name == ${JSON.stringify(scope)}` : ""}`;
 }
 
+function expandFrontendRateChunks(template: string, from: string, to: string): string {
+  const now = Date.now();
+  const start = resolveDqlTimeframeEnd(from, now);
+  const end = resolveDqlTimeframeEnd(to, now);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error("Invalid error-rate timeframe.");
+  const firstBoundary = Math.floor(start / 60000) * 60000 + 86400000;
+  const count = end <= firstBoundary ? 1 : 1 + Math.ceil((end - firstBoundary) / 86400000);
+  if (count > 4096) return 'data record(iqError="Error rate supports up to 4096 daily chunks. Select a shorter timeframe.")';
+  const marker = "| expand samples";
+  const split = template.indexOf(marker) + marker.length;
+  const source = template.slice(0, split);
+  const remainder = template.slice(split);
+  const boundary = (index: number) => `bin(toTimestamp(${from}), 1m) + ${index}d`;
+  const sources = Array.from({ length: count }, (_, index) => source
+    .replace(/\$\{from\}/g, () => index === 0 ? from : boundary(index))
+    .replace(/\$\{to\}/g, () => index === count - 1 ? to : boundary(index + 1)));
+  return sources[0] + sources.slice(1).map(part => `\n| append [${part}\n]`).join("") + remainder;
+}
+
 export function buildDqlHeatQuery(metric: HeatMetricConfig, from: string, to: string, interval: string): string {
   if (!metric.dqlQuery?.trim()) return "fetch logs | limit 0";
   if ((metric.appScope || metric.appScopeType === "mobile") && !supportsMetricAppFilter(metric.dqlQuery, metric)) throw new Error(`A pre-aggregation application filter is required for ${metric.label}.`);
+  if (isFrontendSessionErrorRateQuery(metric.dqlQuery)) {
+    const scoped = applyAppFilter(metric.dqlQuery, metric);
+    return expandFrontendRateChunks(scoped, from, to)
+      .replace(/\$\{from\}/g, () => from)
+      .replace(/\$\{to\}/g, () => to)
+      .replace(/\$\{interval\}/g, interval);
+  }
   // 1. Substitute any placeholders the user included
   let query = metric.dqlQuery
     .replace(/\$\{from\}/g, from)
@@ -1034,7 +1062,8 @@ export function buildErrorRateSessionCountQuery(appNames: string[], from: string
   if (!appNames.length || appNames.some(name => !name.trim())) throw new Error("Session counts require at least one application name.");
   return `fetch user.events, from:${from}, to:${to}
 | filterOut dt.rum.user_type == "synthetic" OR isNull(dt.rum.user_type)
-${mobile ? '| filter dt.rum.application.type == "mobile"\n' : ""}| filter in(frontend.name, ${[...new Set(appNames)].map(name => JSON.stringify(name)).join(", ")})
+| filter startsWith(toString(dt.rum.application.entity), "${mobile ? "MOBILE_APPLICATION-" : "APPLICATION-"}")
+| filter in(frontend.name, ${[...new Set(appNames)].map(name => JSON.stringify(name)).join(", ")})
 | summarize sessions=countDistinctExact(dt.rum.session.id), by:{displayName=frontend.name}`;
 }
 
@@ -1088,6 +1117,12 @@ export function buildDqlDetailQuery(template: string, row: string, from: string,
     if (!template.includes(`\${${name}}`)) throw new Error(`Detail DQL must include \${${name}}.`);
   }
   if (metric && (metric.appScope || metric.appScopeType === "mobile") && !supportsMetricAppFilter(template, metric)) throw new Error("The detail query requires an application filter.");
+  if (interval && isFrontendSessionErrorRateQuery(template)) {
+    const rowQuery = template.replace(/\$\{row\}/g, () => JSON.stringify(row));
+    if (metric) return buildDqlHeatQuery({ ...metric, dqlQuery: rowQuery }, from, to, interval);
+    return expandFrontendRateChunks(rowQuery.replace(/ and \$\{appFilter\}/g, ""), from, to)
+      .replace(/\$\{from\}/g, () => from).replace(/\$\{to\}/g, () => to).replace(/\$\{interval\}/g, interval);
+  }
   const query = template.replace(/\$\{(row|from|to|interval)\}/g, (_, key: string) => {
     if (key === "row") return JSON.stringify(row);
     if (key === "from") return from;
@@ -1095,6 +1130,10 @@ export function buildDqlDetailQuery(template: string, row: string, from: string,
     if (!interval) throw new Error("The dimension query cannot use ${interval}.");
     return interval;
   });
+  if (metric && template === metric.drilldownDimensionQuery && isFrontendSessionErrorRateQuery(metric.dqlQuery)
+    && supportsAppFilter(template) && /startsWith\(toString\(dt\.rum\.application\.entity\), "(?:MOBILE_)?APPLICATION-"\)/.test(template)) {
+    return metric.appScope ? query.replace(/^(\s*fetch\s+[^\n]*)/i, (_, fetchLine: string) => `${fetchLine}\n| filter frontend.name == ${JSON.stringify(metric.appScope)}`) : query;
+  }
   return metric ? applyAppFilter(query, metric) : query.replace(/\$\{appFilter\}/g, "true");
 }
 
@@ -1230,12 +1269,11 @@ function extractMetricKeyFromDql(dqlQuery?: string): string | undefined {
 export function parseDqlHeatResult(records: DqlRecord[] | undefined, metric: HeatMetricConfig): ParsedCustomMetric | null {
   if (!records) return null;
   const isConversion = !metric.drilldownQuery?.trim() && !!rumConversionParts(metric.dqlQuery?.trim() ?? "");
-  const fmt = metric.displaySuffix?.trim()
-    ? (v: number) => (Number.isInteger(v) ? String(v) : parseFloat(v.toFixed(2)).toString()) + metric.displaySuffix!.trim()
-    : makeMetricFmt(isConversion ? "pct" : metric.displayUnit);
+  const fmt = metric.displaySuffix?.trim() ? makeDqlMetricFmt(metric) : makeMetricFmt(isConversion ? "pct" : metric.displayUnit);
   const displayUnit = isConversion ? undefined : metric.displayUnit;
   const effectiveMetricKey = metric.metricKey || extractMetricKeyFromDql(metric.dqlQuery);
   if (records.length === 0) {
+    if (isFrontendSessionErrorRateQuery(metric.dqlQuery)) return null;
     // Counter with no events in window — return zero baseline so metric still appears in heat chart.
     return { label: metric.label, timeline: [0, 0], isTraffic: metric.isTraffic, inverted: isInverted(metric), fmt, metricKey: effectiveMetricKey, exploreAppPath: metric.exploreAppPath };
   }
@@ -1274,6 +1312,16 @@ export function parseDqlHeatResult(records: DqlRecord[] | undefined, metric: Hea
   }
   if (timeline.length < 2) return null;
   return { label: metric.label, timeline, isTraffic: metric.isTraffic, inverted: isInverted(metric), fmt, metricKey: effectiveMetricKey, exploreAppPath: metric.exploreAppPath, timeframe };
+}
+
+export function makeDqlMetricFmt(metric: HeatMetricConfig): (value: number) => string {
+  const suffix = metric.displaySuffix?.trim();
+  if (!suffix) return makeMetricFmt(metric.displayUnit);
+  if (isFrontendSessionErrorRateQuery(metric.dqlQuery)) {
+    const formatter = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false });
+    return value => formatter.format(value) + suffix;
+  }
+  return value => (Number.isInteger(value) ? String(value) : parseFloat(value.toFixed(2)).toString()) + suffix;
 }
 
 const fmtMs = (v: number) => {

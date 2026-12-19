@@ -32,6 +32,14 @@ test("expanded hop analysis is opt-in and can be collapsed", async () => {
   };
   const execute = async () => [];
   const dependencies = {
+    "../queries": require("../queries.ts"),
+    "./AnalysisWindowControl": {
+      analysisWindow: (to, days) => {
+        const end = to === "now()" ? Date.now() : Date.parse(to.replace(/^"|"$/g, ""));
+        return { from: JSON.stringify(new Date(end - days * 86400000).toISOString()), to: JSON.stringify(new Date(end).toISOString()) };
+      },
+      AnalysisWindowControl: ({ onChange }) => React.createElement("button", { onClick: () => onChange(60) }, "60 days"),
+    },
     "./PopupWindow": {
       PopupWindow: React.forwardRef(({ children, ...props }, ref) => React.createElement("div", { ...props, ref }, children)),
       PopupCloseButton: props => React.createElement("button", props),
@@ -69,6 +77,9 @@ test("expanded hop analysis is opt-in and can be collapsed", async () => {
       onClose: () => {},
     })));
     await act(async () => Promise.resolve());
+    assert.equal(Date.parse(JSON.parse(requests[0].to)) - Date.parse(JSON.parse(requests[0].from)), 30 * 86400000);
+    await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === "60 days").click());
+    assert.equal(Date.parse(JSON.parse(requests.at(-1).to)) - Date.parse(JSON.parse(requests.at(-1).from)), 60 * 86400000);
     assert.equal(document.querySelector('[data-testid="expanded-hop-analysis"]'), null);
     const expand = [...document.querySelectorAll("button")].find(button => button.textContent === "Expand hop analysis");
     assert.ok(expand);

@@ -12,6 +12,7 @@ import {
   APP_VERSION,
   IQ_WHATS_NEW,
   resolvePersonaHeatMetrics,
+  hasLegacyDigitalErrorRateThresholds,
   availablePersonas,
 } from "../constants";
 import {
@@ -30,7 +31,7 @@ import {
   digitalTimelapseQuery, parseDigitalTimelapse,
   platformTimelineQuery, parsePlatformTimeline,
   securityTimelapseQuery, parseSecurityTimelapse,
-  buildCustomHeatQuery, parseCustomHeat, buildDqlHeatQuery, parseDqlHeatResult, parseMetricTimeline, scopeDigitalMetrics, scopeMobileMetrics,
+  buildCustomHeatQuery, parseCustomHeat, buildDqlHeatQuery, parseDqlHeatResult, parseMetricTimeline, scopeDigitalMetrics, scopeMobileMetrics, isFrontendSessionErrorRateQuery,
 } from "../queries";
 import type { DavisProblemsResult } from "../queries";
 import { computeAssessment, computeHeat } from "../intelligence";
@@ -231,7 +232,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
   const personaSettings = settings.personas[persona];
   const personaBehavior = settings.customPersonas?.find((p) => p.id === persona)?.basePersonaId ?? persona;
   const appName = ["digital", "mobile"].includes(personaBehavior) ? personaSettings?.appName ?? "" : "";
-  const configuredMetrics = useMemo(() => resolvePersonaHeatMetrics(persona, personaSettings?.heatMetrics), [persona, personaSettings?.heatMetrics]);
+  const configuredMetrics = useMemo(() => resolvePersonaHeatMetrics(persona, personaSettings?.heatMetrics, personaBehavior), [persona, personaSettings?.heatMetrics, personaBehavior]);
   const scope = useMemo(
     () => personaBehavior === "mobile" ? scopeMobileMetrics(configuredMetrics, appName) : scopeDigitalMetrics(configuredMetrics, appName),
     [configuredMetrics, appName, personaBehavior]
@@ -272,6 +273,8 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
   const dqlErrors = [dql0R, dql1R, dql2R, dql3R, dql4R, dql5R, dql6R, dql7R, dql8R, dql9R]
     .flatMap((result, i) => dqlMetrics[i] && result.isError
       ? [{ label: dqlMetrics[i].label, message: result.error.message }]
+      : isTabLoaded && dqlMetrics[i] && result.isSuccess && isFrontendSessionErrorRateQuery(dqlMetrics[i].dqlQuery) && (recs(result)?.length === 0 || typeof recs(result)?.[0]?.iqError === "string")
+        ? [{ label: dqlMetrics[i].label, message: String(recs(result)?.[0]?.iqError ?? "No error-rate metric data returned for this timeframe or selection. Check metric availability and filters.") }]
       : []);
 
   // ─── Query strings: only run real queries for visited tabs ──────────────
@@ -636,7 +639,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
   const probePersonas = useMemo(() => allPersonas.map((p) => {
     const behavior = p.basePersonaId ?? p.id;
     const ownApp = ["digital", "mobile"].includes(behavior) ? settings.personas[p.id]?.appName ?? "" : "";
-    const metrics = resolvePersonaHeatMetrics(p.id, settings.personas[p.id]?.heatMetrics);
+    const metrics = resolvePersonaHeatMetrics(p.id, settings.personas[p.id]?.heatMetrics, behavior);
     const ownScope = behavior === "mobile" ? scopeMobileMetrics(metrics, ownApp) : scopeDigitalMetrics(metrics, ownApp);
     return {
       id: p.id,
@@ -811,6 +814,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
           {timeframeError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>{timeframeError}</div>}
           {appName && <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 12, marginBottom: 10 }}>Application: {appName}. Problem and deployment overlays are environment-wide; saved watchpoints show their own application filters.</div>}
           {scope.unavailable.length > 0 && <div role="alert" style={{ color: "#FBBF24", marginBottom: 12, fontSize: 12 }}>Unavailable for this application: {scope.unavailable.join(", ")}. Configure an application filter for each custom metric in Settings.</div>}
+          {personaBehavior === "digital" && hasLegacyDigitalErrorRateThresholds(personaSettings?.heatMetrics) && <div role="alert" style={{ color: "#FBBF24", marginBottom: 12, fontSize: 12 }}>Previous Digital Error Rate percentage thresholds are disabled because the metric now uses errors per active session-minute. Set new thresholds in Settings.</div>}
           {appName && customHeatR.isError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>Application-scoped metric query failed: {customHeatR.error.message}</div>}
           {dqlErrors.length > 0 && (
             <div role="alert" style={{ padding: "12px 14px", marginBottom: 16, background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.35)", borderRadius: 8, color: "#F87171", fontSize: 12 }}>

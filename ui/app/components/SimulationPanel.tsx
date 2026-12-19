@@ -65,7 +65,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const metricHours = history?.values.filter(value => typeof value === "number" && Number.isFinite(value)).length ?? 0;
   const trafficHours = history?.traffic.filter(value => typeof value === "number" && Number.isFinite(value)).length ?? 0;
-  const text = (value: number | null | undefined) => value == null ? "Unavailable" : `${fmt(value)}${history?.unit ?? ""}`;
+  const text = (value: number | null | undefined) => value == null ? "Unavailable" : `${history?.unit === "/active session-min" ? new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false }).format(value) : fmt(value)}${history?.unit ?? ""}`;
   const { warningThreshold, criticalThreshold } = context.metric;
   const comparableThresholds = warningThreshold !== undefined && criticalThreshold !== undefined && warningThreshold !== criticalThreshold
     && (context.metric.aggregation === "avg" || context.metric.type === "ratio" || context.metric.thresholdBucketHours === 1);
