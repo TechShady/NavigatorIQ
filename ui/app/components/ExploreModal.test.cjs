@@ -381,6 +381,10 @@ test("Follow the Red renders independent sections and scopes row actions to the 
     assert.equal(digitalRow.parentElement.style.gridTemplateColumns, "minmax(120px, 1fr) 150px 70px max-content");
     assert.match(queries.at(-1), /from:"2026-12-11T12:00:00.000Z", to:"2026-12-11T12:05:00.000Z"/);
     assert.match(queries.at(-1), /"APPLICATION-"/);
+    await act(async () => [...digitalRow.querySelectorAll("button")].find(button => button.textContent === "Impact").click());
+    assert.equal(impactPanelProps.context.frontendApp, "US");
+    assert.equal(impactPanelProps.context.mobileApp, undefined);
+    await act(async () => impactPanelProps.onClose());
     sessionCountError = true;
     await act(async () => document.querySelector('[aria-label="Show selected timeframe"]').click());
     digitalRow = [...document.querySelectorAll("div")].find(element => element.style.display === "grid" && element.firstElementChild?.textContent === "US");

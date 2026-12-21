@@ -22,7 +22,8 @@ loaded._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), {
     esModuleInterop: true,
   },
 }).outputText, filename);
-const { chooseImpactTimelineInterval, traverseImpactTopology, mobileFrontendIdentityQuery, parseMobileFrontendIdentity, fetchImpactData, fetchServiceCalls, databaseCallingServicesQuery, parseDatabaseCallingServices } = loaded.exports;
+const { chooseImpactTimelineInterval, traverseImpactTopology, mobileFrontendIdentityQuery, parseFrontendIdentity, fetchImpactData, fetchServiceCalls, databaseCallingServicesQuery, parseDatabaseCallingServices } = loaded.exports;
+const parseMobileFrontendIdentity = records => parseFrontendIdentity(records, "mobile");
 
 const rootId = "SERVICE-0000000000000001";
 
@@ -165,6 +166,47 @@ test("mobile impact loads recorded session evidence and related service analysis
     assert.match(serviceQuery, new RegExp(service));
     assert.doesNotMatch(serviceQuery, new RegExp(frontend));
   } finally { executeQuery = async () => []; }
+});
+
+test("web error-intensity Impact verifies its app before loading topology and related services", async () => {
+  const frontend = "FRONTEND-0000000000000001";
+  const service = "SERVICE-0000000000000002";
+  const queries = [];
+  const metric = require("../constants.ts").DEFAULT_HEAT_METRICS.digital.find(item => item.label === "Errors per Active Session-Minute");
+  const execute = async (query, complete) => {
+    queries.push(query);
+    assert.equal(complete, true);
+    if (query.startsWith("fetch user.events")) return [{ entityId: frontend, entityCount: 1, missing: 1, events: 3 }];
+    if (query.startsWith("smartscapeEdges")) return [{ source: frontend, target: service, neighbor: service, name: "API", relationship: "calls" }];
+    return [];
+  };
+  const target = { metric, heatMetrics: [], row: 'App"one', frontendApp: 'App"one', from: "now()-1h", to: "now()" };
+  const result = await fetchImpactData(target, 1, execute);
+  assert.deepEqual(result.frontendIdentity, { entityId: frontend, events: 3, missing: 1 });
+  assert.equal(result.entityId, frontend);
+  assert.equal(result.topology.status, "available");
+  assert.equal(result.topology.data.edges.length, 1);
+  assert.equal(result.serviceTraffic.status, "available");
+  assert.equal(result.mobile.status, "unavailable");
+  assert.match(queries[0], /frontend\.name == "App\\"one"/);
+  assert.match(queries[0], /"APPLICATION-"/);
+  assert.match(queries[0], /dt\.rum\.user_type != "synthetic"/);
+  assert.ok(queries.some(query => query.startsWith("smartscapeEdges") && query.includes(frontend)));
+  assert.ok(queries.some(query => query.startsWith("timeseries") && query.includes(service)));
+
+  const failedQueries = [];
+  const ambiguous = await fetchImpactData(target, 1, async query => {
+    failedQueries.push(query);
+    return [{ entityId: frontend, entityCount: 2, missing: 0, events: 3 }];
+  });
+  assert.equal(ambiguous.topology.status, "error");
+  assert.match(ambiguous.topology.reason, /exactly one frontend/);
+  assert.equal(ambiguous.entityId, undefined);
+  assert.ok(!failedQueries.some(query => query.startsWith("smartscapeEdges")));
+  const denied = await fetchImpactData(target, 1, async () => { throw new Error("Identity query denied"); });
+  assert.equal(denied.topology.status, "error");
+  assert.match(denied.topology.reason, /Identity query denied/);
+  assert.throws(() => parseFrontendIdentity([{ entityId: null, entityCount: 0, missing: 0, events: 0 }], "web"), /No web events/);
 });
 
 test("conflicting mobile frontend IDs do not trigger topology analysis", async () => {

@@ -1460,6 +1460,7 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
       metric, heatMetrics, row: activeDrill.label, value: rows?.find(row => row.displayName === activeDrill.label)?.value,
       from: activeRange.from, to: activeRange.to, conversionCounts: activeDrill.conversionCounts, mobileSession,
       ...(isBuiltInRowQuery(metric, "network") ? { entityId: activeDrill.entityId, entityField: "dt.smartscape.host" } : {}),
+      ...(errorRatePersona === "digital" ? { frontendApp: activeDrill.frontend } : {}),
       mobileApp: usesMobileSessionRows({ metric, row: activeDrill.frontend, mobileSession, from: activeRange.from, to: activeRange.to }) ? activeDrill.frontend : undefined,
       errorFrontend: activeDrill.errorType !== undefined ? activeDrill.frontend : undefined,
       errorType: activeDrill.errorType,

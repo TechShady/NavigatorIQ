@@ -79,7 +79,8 @@ test("topology requires identities and accepts bounded edge batches larger than 
   assert.equal(isImpactTopologyRelationship({
     source: "CUSTOM_DEVICE-0000000000000001", target: "SERVICE-0000000000000002", neighbor: "SERVICE-0000000000000002", name: "service", relationship: "calls",
   }), true);
-  assert.match(query, /smartscapeEdges "calls"[\s\S]*?\| filter in\(source_id,[^\n]+ or in\(target_id,[^\n]+\n\| filter true/);
+  assert.match(query, /smartscapeEdges "calls"[\s\S]*?\| filter in\(source_id,[^\n]+ or in\(target_id,[^\n]+\n\| fields /);
+  assert.doesNotMatch(query, /\| filter true/);
   assert.equal(isImpactTopologyRelationship({
     source: "HOST-0000000000000001", target: "HOST-0000000000000002", neighbor: "HOST-0000000000000002", name: "peer host", relationship: "belongs_to",
   }), true);

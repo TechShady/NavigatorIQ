@@ -112,6 +112,22 @@ test("expanded hop analysis is opt-in and can be collapsed", async () => {
     await act(async () => document.querySelector('[aria-label="Export Impact as PDF"]').click());
     assert.match(mobilePrintDocument.body.textContent, /Incomplete frontend attribution:.*359 of .* mobile events/);
 
+    delete data.mobileIdentity;
+    data.frontendIdentity = { entityId: frontend, events: 100, missing: 3 };
+    const webContext = { metric: { label: "Errors" }, heatMetrics: [], row: "Web app", frontendApp: "Web app", from: "now()-1h", to: "now()" };
+    await act(async () => root.render(React.createElement(loaded.exports.ImpactPanel, { context: webContext, onClose: () => {} })));
+    assert.match(document.body.textContent, /Incomplete frontend attribution:.*3 of 100 web events/);
+    assert.ok(document.querySelector('[aria-label^="Smartscape blast radius centered on Web app;"]'));
+    delete data.frontendIdentity;
+    data.topology = { status: "unavailable", reason: "No verified frontend" };
+    await act(async () => root.render(React.createElement(loaded.exports.ImpactPanel, { context: { ...webContext, from: "now()-2h" }, onClose: () => {} })));
+    assert.match(document.body.textContent, /Smartscape blast radius/);
+    assert.match(document.body.textContent, /No verified frontend/);
+    data.topology = { status: "available", data: {
+      edges: [{ source: frontend, target: relatedId, neighbor: relatedId, name: "Payments", relationship: "calls", depth: 1 }],
+      maxHops: 3, maxEdges: 500, edgeBudgetReached: false, unexpandedFrontier: false,
+    } };
+    data.mobileIdentity = { entityId: frontend, events: 313000, missing: 359 };
     data.topology.data.edges = [];
     await act(async () => root.render(React.createElement(loaded.exports.ImpactPanel, { context: { ...mobileContext, from: "now()-2h" }, onClose: () => {} })));
     assert.match(document.body.textContent, /Incomplete frontend attribution/);

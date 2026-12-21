@@ -38,6 +38,7 @@ export interface ImpactTarget {
   conversionCounts?: { converted: number; sessions: number };
   mobileSession?: boolean;
   mobileApp?: string;
+  frontendApp?: string;
   errorFrontend?: string;
   errorType?: string | null;
   databaseServiceId?: string;
@@ -66,7 +67,7 @@ export interface MobileImpact {
   users?: number;
 }
 
-export interface MobileFrontendIdentity {
+export interface FrontendIdentity {
   entityId: string;
   events: number;
   missing: number;
@@ -74,7 +75,8 @@ export interface MobileFrontendIdentity {
 
 export interface ImpactData {
   entityId?: string;
-  mobileIdentity?: MobileFrontendIdentity;
+  mobileIdentity?: FrontendIdentity;
+  frontendIdentity?: FrontendIdentity;
   databaseServices?: ImpactEvidence<{ services: { id: string; name: string; spans: number }[]; truncated: boolean }>;
   topology: ImpactEvidence<ImpactTopology>;
   processes: ImpactEvidence<ProcessCpuEvidence[]>;
@@ -267,8 +269,14 @@ export function mobileFrontendIdentityQuery(frontend: string, from: string, to: 
 | summarize entityId=takeFirst(toString(dt.smartscape.frontend)), entityCount=countDistinctExact(dt.smartscape.frontend), missing=countIf(isNull(dt.smartscape.frontend)), events=count()`;
 }
 
-export function parseMobileFrontendIdentity(records: Record<string, unknown>[]): MobileFrontendIdentity {
-  if (records.length === 0) throw new Error("No mobile events were found for this app in the selected timeframe; its frontend identity cannot be verified.");
+export function webFrontendIdentityQuery(frontend: string, from: string, to: string): string {
+  return `fetch user.events, from:${from}, to:${to}
+| filter frontend.name == ${JSON.stringify(frontend)} and startsWith(toString(dt.rum.application.entity), "APPLICATION-") and dt.rum.user_type != "synthetic" and isNotNull(dt.rum.user_type)
+| summarize entityId=takeFirst(toString(dt.smartscape.frontend)), entityCount=countDistinctExact(dt.smartscape.frontend), missing=countIf(isNull(dt.smartscape.frontend)), events=count()`;
+}
+
+export function parseFrontendIdentity(records: Record<string, unknown>[], kind: "mobile" | "web"): FrontendIdentity {
+  if (records.length === 0) throw new Error(`No ${kind} events were found for this app in the selected timeframe; its frontend identity cannot be verified.`);
   const record = records.length === 1 ? records[0] : undefined;
   const count = (value: unknown) => {
     if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value.trim()))) return undefined;
@@ -277,10 +285,10 @@ export function parseMobileFrontendIdentity(records: Record<string, unknown>[]):
   };
   const events = count(record?.events), entityCount = count(record?.entityCount), missing = count(record?.missing);
   if (!record || events === undefined || entityCount === undefined || missing === undefined || missing > events || entityCount > events - missing)
-    throw new Error("Mobile frontend identity query returned invalid evidence.");
-  if (events === 0) throw new Error("No mobile events were found for this app in the selected timeframe; its frontend identity cannot be verified.");
+    throw new Error(`${kind === "mobile" ? "Mobile" : "Web"} frontend identity query returned invalid evidence.`);
+  if (events === 0) throw new Error(`No ${kind} events were found for this app in the selected timeframe; its frontend identity cannot be verified.`);
   if (entityCount !== 1 || typeof record.entityId !== "string" || !/^FRONTEND-[0-9A-Fa-f]{16}$/.test(record.entityId))
-    throw new Error("Mobile events do not identify exactly one frontend for this app; blast radius cannot be attributed safely.");
+    throw new Error(`${kind === "mobile" ? "Mobile" : "Web"} events do not identify exactly one frontend for this app; blast radius cannot be attributed safely.`);
   return { entityId: record.entityId, events, missing };
 }
 
@@ -308,8 +316,10 @@ export function parseDatabaseCallingServices(records: Record<string, unknown>[])
 export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IMPACT_HOPS, execute: DetailQuery = executeDetailQuery): Promise<ImpactData> {
   const noIdentity = unavailable<ImpactTopology>("No verified entity ID is available; names and configured labels are not treated as entity identities.");
   const mobileApp = target.mobileApp ?? target.errorFrontend ?? (target.mobileSession ? target.row : undefined);
+  const frontendApp = mobileApp ? undefined : target.frontendApp;
   let entityId = target.entityId;
-  let mobileIdentity: MobileFrontendIdentity | undefined;
+  let mobileIdentity: FrontendIdentity | undefined;
+  let frontendIdentity: FrontendIdentity | undefined;
   let databaseServices: ImpactData["databaseServices"];
   let entityField = target.entityField;
   const now = Date.now();
@@ -333,14 +343,23 @@ export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IM
       } else topology = { status: databaseServices.status, reason: databaseServices.reason };
     }
     if (!entityId && mobileApp) {
-      const identity = await loadEvidence(async () => parseMobileFrontendIdentity(await execute(
+      const identity = await loadEvidence(async () => parseFrontendIdentity(await execute(
         mobileFrontendIdentityQuery(mobileApp, target.from, target.to), true,
-      )));
+      ), "mobile"));
       if (identity.status === "available") {
         mobileIdentity = identity.data;
         entityId = identity.data.entityId;
       }
       else topology = { status: identity.status, reason: identity.reason };
+    }
+    if (!entityId && frontendApp) {
+      const identity = await loadEvidence(async () => parseFrontendIdentity(await execute(
+        webFrontendIdentityQuery(frontendApp, target.from, target.to), true,
+      ), "web"));
+      if (identity.status === "available") {
+        frontendIdentity = identity.data;
+        entityId = identity.data.entityId;
+      } else topology = { status: identity.status, reason: identity.reason };
     }
     if (entityId && entityField?.startsWith("dt.entity.")) {
       topology = unavailable("Smartscape topology requires a Smartscape identity; this row has a classic entity ID.");
@@ -348,7 +367,7 @@ export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IM
       const verifiedId = entityId;
       topology = await loadEvidence(() => fetchTopology(verifiedId, startMs, endMs, maxHops, execute));
     }
-  } else if (mobileApp) topology = unavailable("The selected timeframe is invalid; mobile frontend topology cannot be analyzed.");
+  } else if (mobileApp || frontendApp) topology = unavailable("The selected timeframe is invalid; frontend topology cannot be analyzed.");
 
   const conversionMetric = target.metric.dqlQuery?.trim() && /conversion/i.test(target.metric.label)
     ? target.metric
@@ -379,8 +398,8 @@ export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IM
   const topologyEdges = topology.status === "available" ? topology.data.edges : [];
   const serviceEntity = entityField === "dt.smartscape.service";
   const hostEntity = entityField === "dt.smartscape.host";
-  const serviceIds = entityId && (serviceEntity || hostEntity || Boolean(mobileApp))
-    ? relatedServiceIds(topologyEdges, entityId).filter(id => (!mobileApp && !hostEntity) || id.startsWith("SERVICE-"))
+  const serviceIds = entityId && (serviceEntity || hostEntity || Boolean(mobileApp || frontendApp))
+    ? relatedServiceIds(topologyEdges, entityId).filter(id => (!mobileApp && !frontendApp && !hostEntity) || id.startsWith("SERVICE-"))
     : [];
   const serviceUnavailableReason = hostEntity
     ? "No verified Smartscape-linked service IDs were available for this host."
@@ -415,7 +434,7 @@ export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IM
     sessionsPromise,
   ]);
 
-  return { entityId, mobileIdentity, databaseServices, topology, processes, serviceTraffic, serviceCalls, sessions, mobile, cohorts };
+  return { entityId, mobileIdentity, frontendIdentity, databaseServices, topology, processes, serviceTraffic, serviceCalls, sessions, mobile, cohorts };
 }
 
 export function getImpactAovMetric(target: ImpactTarget): HeatMetricConfig | undefined {

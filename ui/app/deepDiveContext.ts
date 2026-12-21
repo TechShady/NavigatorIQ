@@ -86,8 +86,7 @@ export function topologyQuery(entityId: string, startMs: number, endMs: number):
 
 function topologyRelationshipQuery(relationship: ImpactRelationship, ids: string, start: string, end: string): string {
   return `smartscapeEdges ${JSON.stringify(relationship)}, from:${start}, to:${end}
-| filter in(source_id, ${ids}) or in(target_id, ${ids})
-| filter ${impactTopologyRelationshipFilter(relationship)}
+| filter in(source_id, ${ids}) or in(target_id, ${ids})${relationship === "calls" ? "" : `\n| filter ${impactTopologyRelationshipFilter(relationship)}`}
 | fields source=toString(source_id), target=toString(target_id), sourceType=source_type, targetType=target_type, relationship=${JSON.stringify(relationship)}, neighbor=toString(if(in(source_id, ${ids}), target_id, else:source_id)), name=getNodeName(if(in(source_id, ${ids}), target_id, else:source_id))`;
 }
 

@@ -26,6 +26,7 @@ export function resolveFtrPills(settings?: FtrPillSettings): FtrPillSettings {
 }
 
 export const IQ_WHATS_NEW: string[] = [
+  "Show verified Smartscape blast radius for Digital error-intensity app rows",
   "Fix oversized error-intensity history queries in Follow the Red investigations",
   "Configure 30-day analysis windows for Follow the Red investigations",
   "Compare non-crash errors per active session-minute across Digital and Mobile apps",
