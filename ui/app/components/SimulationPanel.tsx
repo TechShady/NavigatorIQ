@@ -158,44 +158,64 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
         {history && result && <div ref={reportRef} style={{ display: "grid", gap: 14 }}>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
             <div style={card}><div style={{ color: "#a9bad4" }}>Observed average</div><strong style={{ fontSize: 21 }}>{text(points.length ? result.baselineValue : null)}</strong></div>
-            <div style={{ ...card, ...(result.estimate === null ? { borderColor: "rgba(251,191,36,.55)" } : {}) }}><div style={{ color: "#a9bad4" }}>Scenario metric</div><strong style={{ fontSize: 21, color: "#c4b5fd" }}>{text(result.estimate)}</strong>{result.estimate === null && result.reason && <div role="status" style={{ color: "#fbbf24", fontSize: 12, marginTop: 6 }}><strong>Why:</strong> {result.reason}</div>}</div>
+            <div style={{ ...card, ...(result.estimate === null ? { borderColor: "rgba(251,191,36,.55)" } : result.linearFallback ? { borderColor: "rgba(251,191,36,.55)" } : {}) }}>
+              <div style={{ color: "#a9bad4" }}>Scenario metric{result.linearFallback ? " (linear est.)" : ""}</div>
+              <strong style={{ fontSize: 21, color: result.estimate === null ? "#ef4444" : result.linearFallback ? "#fbbf24" : "#c4b5fd" }}>{result.estimate === null ? "Unavailable" : text(result.estimate)}</strong>
+              {result.estimate === null && result.reason && <div role="status" style={{ color: "#fbbf24", fontSize: 12, marginTop: 6 }}><strong>Why:</strong> {result.reason}</div>}
+              {result.linearFallback && <div role="status" style={{ color: "#fbbf24", fontSize: 11, marginTop: 6 }}>Linear estimate — directional only. Model validation did not pass.</div>}
+            </div>
             <div style={card}><div style={{ color: "#a9bad4" }}>Traffic per hour</div><strong>{points.length ? `${fmt(result.baselineTraffic)} → ${fmt(result.scenarioTraffic)}` : "Unavailable"}</strong></div>
             <div style={card}><div style={{ color: "#a9bad4" }}>PCC · paired coverage</div><strong>{result.pcc === null ? "Unavailable" : result.pcc.toFixed(2)} · {fmt(result.coverage * 100)}% ({points.length}/{history.traffic.length})</strong></div>
           </div>
-          {points.length > 0 && <div style={card}><strong>Historical traffic vs. metric</strong>
-            <svg viewBox="0 0 570 250" role="img" aria-label="Historical paired hourly traffic and metric values with scenario estimate" style={{ width: "100%", maxHeight: 280, display: "block" }}>
-              <g aria-label="Traffic axis">
-                {ticks.map(tick => <g key={tick}>
-                  <line x1={x(maxX * tick)} y1="40" x2={x(maxX * tick)} y2="205" stroke="#344157" />
-                  <text x={x(maxX * tick)} y="221" textAnchor="middle" fill="#cbd5e1" fontSize="10">{tickText(maxX * tick)}</text>
-                </g>)}
-              </g>
-              <g aria-label="Metric axis">
-                {ticks.map(tick => <g key={tick}>
-                  <line x1="75" y1={y(maxY * tick)} x2="535" y2={y(maxY * tick)} stroke="#344157" />
-                  <text x="68" y={y(maxY * tick) + 3} textAnchor="end" fill="#cbd5e1" fontSize="10">{tickText(maxY * tick)}</text>
-                </g>)}
-              </g>
-              <line x1="75" y1="205" x2="535" y2="205" stroke="#71819b" /><line x1="75" y1="40" x2="75" y2="205" stroke="#71819b" />
-              {points.map((point, index) => <circle key={index} cx={x(point.traffic)} cy={y(point.value)} r="2.5" fill="#60a5fa" opacity=".6"><title>{`Traffic ${fmt(point.traffic)}, metric ${fmt(point.value)}`}</title></circle>)}
-              {result.estimate !== null && <line x1={x(result.baselineTraffic)} y1={y(result.baselineValue)} x2={x(result.scenarioTraffic)} y2={y(result.estimate)} stroke="#fbbf24" strokeDasharray="4 4" />}
-              <circle cx={x(result.baselineTraffic)} cy={y(result.baselineValue)} r="5" fill="#60a5fa" stroke="#fff"><title>Observed paired-hour average</title></circle>
-              {result.estimate !== null && <circle cx={x(result.scenarioTraffic)} cy={y(result.estimate)} r="6" fill="#fbbf24" stroke="#fff"><title>Scenario estimate</title></circle>}
-              <text x="305" y="243" textAnchor="middle" fill="#a9bad4" fontSize="11">X: {history.trafficLabel} →</text>
-              <text x="75" y="25" fill="#a9bad4" fontSize="11">Y: {context.metric.label} ({history.unit || "units"}) ↑</text>
-            </svg>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 18px", color: "#cbd5e1", fontSize: 12 }}>
-              <span><span data-series="observed" style={{ color: "#60a5fa" }}>●</span> Blue dots: one observed hour each</span>
-              <span><span data-series="observed" style={{ color: "#60a5fa" }}>◉</span> Blue outlined dot: paired-hour average</span>
-              {result.estimate !== null && <><span><span data-series="scenario" style={{ color: "#fbbf24" }}>●</span> Yellow dot: simulated scenario</span>
-                <span><span data-series="scenario" style={{ color: "#fbbf24" }}>┄</span> Dashed line: average to scenario</span></>}
-            </div>
-            <div style={{ color: "#cbd5e1", fontSize: 12, marginTop: 6 }}>
-              <span style={{ color: "#60a5fa" }}>Observed average:</span> X {fmt(result.baselineTraffic)}, Y {text(result.baselineValue)}
-              {result.estimate !== null && <> · <span style={{ color: "#fbbf24" }}>Scenario:</span> X {fmt(result.scenarioTraffic)}, Y {text(result.estimate)}</>}
-            </div>
-            <p style={{ color: "#a9bad4", fontSize: 11, margin: "6px 0 0" }}>This is not a timeline. Each blue dot pairs traffic (X) with the metric (Y) in one observed hour. {result.estimate !== null ? "Changing traffic moves the yellow scenario; the axes expand as needed, so historical dots may appear closer together but their values do not change. The line shows the change from the observed average, not a guarantee or proof of cause." : "No scenario dot or line is shown without an estimate."}</p>
-          </div>}
+          {points.length > 0 && (() => {
+            // Binned trend line: divide traffic range into bins, compute median per bin
+            const NUM_BINS = Math.min(15, Math.max(5, Math.floor(points.length / 15)));
+            const binWidth = maxX / NUM_BINS;
+            const med = (arr: number[]) => { const s = [...arr].sort((a, b) => a - b); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+            const trendPts = Array.from({ length: NUM_BINS }, (_, i) => {
+              const vals = points.filter(p => p.traffic >= i * binWidth && p.traffic < (i + 1) * binWidth).map(p => p.value);
+              return vals.length ? { tx: (i + 0.5) * binWidth, ty: med(vals) } : null;
+            }).filter((b): b is { tx: number; ty: number } => b !== null);
+            const trendPath = trendPts.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.tx).toFixed(1)},${y(p.ty).toFixed(1)}`).join(" ");
+            const scenarioColor = result.linearFallback ? "#fbbf24" : "#fbbf24";
+            return (
+              <div style={card}><strong>Historical traffic vs. metric</strong>
+                <svg viewBox="0 0 570 250" role="img" aria-label="Historical traffic and metric with binned trend line and scenario estimate" style={{ width: "100%", maxHeight: 280, display: "block" }}>
+                  <g aria-label="Traffic axis">
+                    {ticks.map(tick => <g key={tick}>
+                      <line x1={x(maxX * tick)} y1="40" x2={x(maxX * tick)} y2="205" stroke="#344157" />
+                      <text x={x(maxX * tick)} y="221" textAnchor="middle" fill="#cbd5e1" fontSize="10">{tickText(maxX * tick)}</text>
+                    </g>)}
+                  </g>
+                  <g aria-label="Metric axis">
+                    {ticks.map(tick => <g key={tick}>
+                      <line x1="75" y1={y(maxY * tick)} x2="535" y2={y(maxY * tick)} stroke="#344157" />
+                      <text x="68" y={y(maxY * tick) + 3} textAnchor="end" fill="#cbd5e1" fontSize="10">{tickText(maxY * tick)}</text>
+                    </g>)}
+                  </g>
+                  <line x1="75" y1="205" x2="535" y2="205" stroke="#71819b" /><line x1="75" y1="40" x2="75" y2="205" stroke="#71819b" />
+                  {points.map((point, index) => <circle key={index} cx={x(point.traffic)} cy={y(point.value)} r="2" fill="#60a5fa" opacity=".25"><title>{`Traffic ${fmt(point.traffic)}, metric ${fmt(point.value)}`}</title></circle>)}
+                  {trendPath && <path d={trendPath} fill="none" stroke="#60a5fa" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />}
+                  {result.estimate !== null && <line x1={x(result.baselineTraffic)} y1={y(result.baselineValue)} x2={x(result.scenarioTraffic)} y2={y(result.estimate)} stroke={scenarioColor} strokeDasharray="4 4" />}
+                  <circle cx={x(result.baselineTraffic)} cy={y(result.baselineValue)} r="5" fill="#60a5fa" stroke="#fff"><title>Observed paired-hour average</title></circle>
+                  {result.estimate !== null && <circle cx={x(result.scenarioTraffic)} cy={y(result.estimate)} r="6" fill={scenarioColor} stroke="#fff"><title>Scenario estimate</title></circle>}
+                  <text x="305" y="243" textAnchor="middle" fill="#a9bad4" fontSize="11">X: {history.trafficLabel} →</text>
+                  <text x="75" y="25" fill="#a9bad4" fontSize="11">Y: {context.metric.label} ({history.unit || "units"}) ↑</text>
+                </svg>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 18px", color: "#cbd5e1", fontSize: 12 }}>
+                  <span><span style={{ color: "#60a5fa", opacity: 0.4 }}>●</span> Dots: one hour each</span>
+                  <span><span style={{ color: "#60a5fa" }}>—</span> Trend line: median per traffic band</span>
+                  <span><span style={{ color: "#60a5fa" }}>◉</span> Blue dot: observed average</span>
+                  {result.estimate !== null && <><span><span style={{ color: scenarioColor }}>●</span> Yellow dot: scenario estimate{result.linearFallback ? " (linear)" : ""}</span></>}
+                </div>
+                <div style={{ color: "#cbd5e1", fontSize: 12, marginTop: 6 }}>
+                  <span style={{ color: "#60a5fa" }}>Observed average:</span> X {fmt(result.baselineTraffic)}, Y {text(result.baselineValue)}
+                  {result.estimate !== null && <> · <span style={{ color: scenarioColor }}>Scenario:</span> X {fmt(result.scenarioTraffic)}, Y {text(result.estimate)}</>}
+                </div>
+                <p style={{ color: "#a9bad4", fontSize: 11, margin: "6px 0 0" }}>The trend line shows the median metric value per traffic band across all observed hours. The yellow dot moves along it as you change the slider. {result.linearFallback ? "This estimate uses a linear regression fit; model validation did not pass, so treat it as directional." : result.estimate !== null ? "Axes expand for the scenario; raw dot positions do not change." : "No scenario dot is shown without an estimate."}</p>
+              </div>
+            );
+          })()}
           <div style={{ color: "#a9bad4", fontSize: 11 }}>Available hourly values: metric {metricHours}/{history.values.length} · traffic {trafficHours}/{history.traffic.length} · matched {points.length}/{history.traffic.length}. Missing data is not treated as zero.</div>
           {periods && <div style={{ ...card, color: "#cbd5e1", fontSize: 12 }}>
             <strong>Relationship over time:</strong>{" "}
@@ -205,7 +225,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
               && <div role="status" style={{ color: "#fbbf24" }}>Correlation differs by at least 0.5 between periods; the older relationship may not represent recent conditions.</div>}
             <div style={{ color: "#a9bad4", fontSize: 11 }}>Each comparison needs 24 paired hours, 50% coverage and variation. PCC only compares correlation; similar values do not rule out other changes.</div>
           </div>}
-          {result.reason && result.estimate !== null && <div role="status" style={{ color: "#fbbf24" }}>{result.reason}</div>}
+          {result.reason && result.estimate !== null && !result.linearFallback && <div role="status" style={{ color: "#fbbf24" }}>{result.reason}</div>}
           {result.extrapolated && <div role="status" style={{ color: "#fbbf24" }}>Extrapolation: this scenario is allowed, but traffic is outside the observed range ({fmt(Math.min(...points.map(p => p.traffic)))}–{fmt(Math.max(...points.map(p => p.traffic)))}); {result.estimate === null ? "no validated prediction is shown." : "real results may differ from the model."}</div>}
           {result.estimate !== null && !result.constantRate && <div>Approximate 95% prediction range: <strong>{text(result.lower)} – {text(result.upper)}</strong>. Held-out error improvement versus a constant baseline: {result.validationImprovement === null ? "unavailable" : `${fmt(result.validationImprovement * 100)}%`}.</div>}
           {denominatorMatches && result.estimate !== null && <div>Estimated {context.mobileSession ? "affected sessions" : "failed requests"}: <strong>{fmt(result.scenarioTraffic * result.estimate / 100)} per hour</strong> under this scenario.</div>}

@@ -17,6 +17,7 @@ export interface SimulationResult {
   extrapolated: boolean;
   reason?: string;
   constantRate: boolean;
+  linearFallback: boolean;
 }
 
 function pairedPoints(traffic: (number | null)[], values: (number | null)[], maximum?: number): SimulationPoint[] {
@@ -61,7 +62,7 @@ export function simulateTraffic(traffic: (number | null)[], values: (number | nu
   if (!Number.isFinite(scenarioTraffic)) throw new Error("Traffic change is too large to calculate.");
   const result: SimulationResult = {
     points, coverage: traffic.length ? points.length / traffic.length : 0, baselineTraffic, baselineValue, scenarioTraffic,
-    estimate: null, lower: null, upper: null, pcc: null, validationImprovement: null, extrapolated: false, constantRate: false,
+    estimate: null, lower: null, upper: null, pcc: null, validationImprovement: null, extrapolated: false, constantRate: false, linearFallback: false,
   };
   if (points.length && baselineTraffic > 0) {
     result.extrapolated = scenarioTraffic < Math.min(...points.map(p => p.traffic)) || scenarioTraffic > Math.max(...points.map(p => p.traffic));
@@ -94,8 +95,26 @@ export function simulateTraffic(traffic: (number | null)[], values: (number | nu
     failures.push("The held-out comparison is unavailable because the constant baseline had no error.");
   else if (result.validationImprovement <= 0)
     failures.push(`The model did not outperform a constant baseline on held-out history (${(result.validationImprovement * 100).toFixed(1)}% improvement; must be above 0%).`);
-  if (failures.length)
+  if (failures.length) {
+    // Linear fallback: when PCC shows real correlation but model validation failed,
+    // use the full-data regression line rather than showing nothing.
+    if (!rate && Math.abs(full.pcc) >= 0.3) {
+      const fallbackEstimate = full.my + full.slope * (scenarioTraffic - full.mx);
+      if (Number.isFinite(fallbackEstimate) && fallbackEstimate >= 0 && (maximum === undefined || fallbackEstimate <= maximum)) {
+        result.estimate = fallbackEstimate;
+        result.linearFallback = true;
+        result.reason = `Linear estimate — model validation did not pass (${failures.join(" ")})`;
+        const residual = Math.sqrt(points.reduce((sum, p) => sum + (p.value - (full.my + full.slope * (p.traffic - full.mx))) ** 2, 0) / (points.length - 2));
+        const margin = 1.96 * residual * Math.hypot(1, 1 / Math.sqrt(points.length), (scenarioTraffic - full.mx) / Math.sqrt(full.xx));
+        if (Number.isFinite(margin) && Number.isFinite(fallbackEstimate + margin)) {
+          result.lower = Math.max(0, fallbackEstimate - margin);
+          result.upper = maximum === undefined ? fallbackEstimate + margin : Math.min(maximum, fallbackEstimate + margin);
+        }
+        return result;
+      }
+    }
     return unavailable(`${failures.join(" ")} Try a history period with varying traffic or a different row-scoped traffic signal; neither guarantees a prediction.`);
+  }
   const estimate = full.my + full.slope * (scenarioTraffic - full.mx);
   if (!Number.isFinite(estimate) || estimate < 0 || (maximum !== undefined && estimate > maximum))
     return unavailable(`The linear model predicts ${Number.isFinite(estimate) && estimate < 0 ? "a negative value" : "a value"} outside the metric's valid range. Try a traffic change closer to the observed range; the estimate cannot be shown as a valid metric.`);
