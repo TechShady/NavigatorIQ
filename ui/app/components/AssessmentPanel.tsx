@@ -1100,9 +1100,9 @@ function analyzeDeploymentImpact(deploymentBuckets: boolean[], heatScores: numbe
   return { totalDeployments, deploymentEvents: events, positiveImpact: positive, negativeImpact: negative, overallTrend };
 }
 
-function AssessmentBucketRow({ title, status, tone, before, current, after, available, onSelect }: {
+function AssessmentBucketRow({ title, status, tone, before, current, after, available, onSelect, primaryDriver }: {
   title: string; status: string; tone: "red" | "green" | "neutral"; before: number | null; current: number | null; after: number | null;
-  available: boolean; onSelect: () => void;
+  available: boolean; onSelect: () => void; primaryDriver?: { label: string; zScore: number };
 }) {
   const colors = {
     red: { background: "#782335", border: "#FF667A", badge: "#FFCAD1" },
@@ -1115,7 +1115,14 @@ function AssessmentBucketRow({ title, status, tone, before, current, after, avai
     <button type="button" disabled={!available} onClick={onSelect}
       title={available ? "Open this bucket in Bucket Diagnosis" : "Bucket Diagnosis is unavailable because the bucket is incomplete, missing, or timelines differ"}
       style={{ width: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 24px", padding: "14px 18px", background: colors.background, borderRadius: 8, marginBottom: 8, border: `1px solid ${colors.border}`, borderLeft: `5px solid ${colors.border}`, color: "#fff", textAlign: "left", cursor: available ? "pointer" : "not-allowed" }}>
-      <span style={{ flex: "1 1 235px", minWidth: 0, fontSize: 15, fontWeight: 700 }}>{title}</span>
+      <span style={{ flex: "1 1 235px", minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 15, fontWeight: 700 }}>{title}</span>
+        {primaryDriver && (
+          <span style={{ display: "block", fontSize: 11, fontWeight: 600, marginTop: 3, color: colors.badge, opacity: 0.85 }}>
+            Primary driver: {primaryDriver.label} (+{primaryDriver.zScore.toFixed(1)}{String.fromCharCode(963)})
+          </span>
+        )}
+      </span>
       <span style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px", fontSize: 13, color: "#F2F5FA" }}>
         <span>Before <strong>{score(before)}</strong></span>
         <span>Bucket <strong>{score(current)}</strong></span>
@@ -1256,11 +1263,16 @@ function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onS
           {events.map((event) => {
             const label = labels[event.change];
             const available = counts.length === heatScores.length + 1 && bucketDetails[event.index]?.bucketIndex === event.index;
+            const detail = bucketDetails[event.index];
+            const primaryDriver = event.change === "higher" && detail
+              ? detail.metrics.filter((m) => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore)[0]
+              : undefined;
             return (
               <AssessmentBucketRow key={event.index} title={`Bucket ${event.index + 1} · ${event.count} problem${event.count === 1 ? "" : "s"} opened`}
                 status={label.text} tone={label.tone} before={event.beforeScore}
                 current={counts.length === heatScores.length + 1 && Number.isFinite(heatScores[event.index]) ? heatScores[event.index] : null} after={event.afterScore}
-                available={available} onSelect={() => onSelectBucket(event.index)} />
+                available={available} onSelect={() => onSelectBucket(event.index)}
+                primaryDriver={primaryDriver ? { label: primaryDriver.label, zScore: primaryDriver.zScore } : undefined} />
             );
           })}
           <div style={{ padding: 12, background: "rgba(69,137,255,0.1)", borderRadius: 6, border: "1px solid rgba(69,137,255,0.3)", fontSize: 12, color: "rgba(255,255,255,0.7)", lineHeight: 1.5 }}>
