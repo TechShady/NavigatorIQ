@@ -16,12 +16,8 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
   const [history, setHistory] = useState<SimulationHistory | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [changeInput, setChangeInput] = useState("50");
-  const [template, setTemplate] = useState("");
-  const [appliedTemplate, setAppliedTemplate] = useState("");
-  const [queryVersion, setQueryVersion] = useState(0);
+  const [changeInput, setChangeInput] = useState("0");
   const [historyDays, setHistoryDays] = useState<30 | 60 | 90>(30);
-  const [showQuery, setShowQuery] = useState(!automaticTraffic(context));
   const request = useRef(0);
   const reportRef = useRef<HTMLDivElement>(null);
   const rate = /(?:error|failure|crash).*rate/i.test(context.metric.label)
@@ -36,24 +32,18 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
   useEffect(() => {
     const requests = request;
     const requestId = ++requests.current;
-    if (appliedTemplate || automaticTraffic(context)) {
+    if (automaticTraffic(context)) {
       setLoading(true);
       setHistory(null);
       setError("");
-      fetchSimulationHistory(context, historyDays, appliedTemplate || undefined, () => requests.current === requestId, execute).then(data => { if (requests.current === requestId) setHistory(data); })
+      fetchSimulationHistory(context, historyDays, undefined, () => requests.current === requestId, execute).then(data => { if (requests.current === requestId) setHistory(data); })
         .catch(reason => { if (requests.current === requestId) setError(reason instanceof Error ? reason.message : String(reason)); })
         .finally(() => { if (requests.current === requestId) setLoading(false); });
     }
     return () => { requests.current++; };
-  }, [context, historyDays, appliedTemplate, queryVersion, execute]);
+  }, [context, historyDays, execute]);
 
-  function applyQuery() {
-    if (!template.trim()) { setError("Enter a row-scoped traffic history query."); return; }
-    setAppliedTemplate(template.trim());
-    setQueryVersion(value => value + 1);
-  }
-
-  const denominatorMatches = !appliedTemplate && result && (
+  const denominatorMatches = result && (
     (context.metric.type === "ratio" && context.metric.denominatorKey === "dt.service.request.count" && history?.trafficLabel === "Service requests per hour")
     || (context.mobileSession && /^(Error Rate|Crash Rate)$/.test(context.metric.label) && history?.trafficLabel === "Mobile session starts per hour")
   );
@@ -137,6 +127,13 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
         </div>
       </header>
       <div style={{ padding: 20, display: "grid", gap: 14, fontSize: 13, lineHeight: 1.5 }}>
+        <div style={card}>
+          <label htmlFor="simulation-history-days"><strong>Simulation history </strong></label>
+          <select id="simulation-history-days" value={historyDays} onChange={event => setHistoryDays(event.target.value === "90" ? 90 : event.target.value === "60" ? 60 : 30)} style={{ background: "#10141d", color: "#e5edfc", padding: 6, border: "1px solid #536078", borderRadius: 5 }}>
+            <option value={30}>Last 30 days</option><option value={60}>Last 60 days</option><option value={90}>Last 90 days</option>
+          </select>
+          <div style={{ color: "#a9bad4", fontSize: 11, marginTop: 5 }}>History ends at the latest complete hour, independent of the dashboard timeframe and selected bucket. Even for an older row, this simulates the recent environment, not that historical moment. Longer queries may take more time and scan more data; retention can limit available history.</div>
+        </div>
         <div style={{ ...card, borderColor: "rgba(167,139,250,.4)" }}>
           <label htmlFor="simulation-amount"><strong>Traffic change (%)</strong></label>{" "}
           <input id="simulation-amount" type="number" min={-100} step="any" value={changeInput} onChange={event => setChangeInput(event.target.value)} style={{ width: 110, background: "#10141d", border: "1px solid #536078", borderRadius: 5, color: "#fff", padding: "5px 8px" }} />
@@ -150,20 +147,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
           {!validChange && <div role="alert" style={{ color: "#fca5a5" }}>Enter a finite traffic change of at least -100% that can be calculated.</div>}
         </div>
         <div style={card}>
-          <label htmlFor="simulation-history-days"><strong>Simulation history </strong></label>
-          <select id="simulation-history-days" value={historyDays} onChange={event => setHistoryDays(event.target.value === "90" ? 90 : event.target.value === "60" ? 60 : 30)} style={{ background: "#10141d", color: "#e5edfc", padding: 6, border: "1px solid #536078", borderRadius: 5 }}>
-            <option value={30}>Last 30 days</option><option value={60}>Last 60 days</option><option value={90}>Last 90 days</option>
-          </select>
-          <div style={{ color: "#a9bad4", fontSize: 11, marginTop: 5 }}>History ends at the latest complete hour, independent of the dashboard timeframe and selected bucket. Even for an older row, this simulates the recent environment, not that historical moment. Longer queries may take more time and scan more data; retention can limit available history.</div>
-        </div>
-        <div style={card}>
           <strong>Traffic signal:</strong> {history?.trafficLabel ?? automaticTraffic(context) ?? "Not configured"}
-          <button type="button" onClick={() => setShowQuery(value => !value)} style={{ marginLeft: 12, color: "#a7c7ff", background: "none", border: 0, cursor: "pointer" }}>{showQuery ? "Hide custom query" : "Use custom query"}</button>
-          {showQuery && <div style={{ marginTop: 10 }}>
-            <p style={{ margin: "0 0 8px", color: "#c0cadb" }}>Supply hourly traffic for the same row and dimensions. Return one <code>value</code> array with its timeframe, or aligned timestamp/value rows. Include {"${row}"}, {"${from}"}, {"${to}"}, and {"${interval}"}; verify the query measures traffic independently of the selected metric.</p>
-            <textarea aria-label="Custom traffic history DQL" value={template} onChange={event => setTemplate(event.target.value)} rows={5} style={{ width: "100%", boxSizing: "border-box", background: "#10141d", border: "1px solid #536078", borderRadius: 5, color: "#e5edfc", padding: 8, fontFamily: "monospace" }} />
-            <button type="button" disabled={loading} onClick={applyQuery} style={{ marginTop: 8, padding: "6px 12px", cursor: "pointer" }}>Run traffic query</button>
-          </div>}
         </div>
         {loading && <div role="status" aria-live="polite" style={{ ...card, minHeight: 150, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", gap: 12, borderColor: "rgba(167,139,250,.5)" }}>
           <div className="iq-simulation-spinner" aria-hidden="true" />
@@ -178,21 +162,6 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
             <div style={card}><div style={{ color: "#a9bad4" }}>Traffic per hour</div><strong>{points.length ? `${fmt(result.baselineTraffic)} → ${fmt(result.scenarioTraffic)}` : "Unavailable"}</strong></div>
             <div style={card}><div style={{ color: "#a9bad4" }}>PCC · paired coverage</div><strong>{result.pcc === null ? "Unavailable" : result.pcc.toFixed(2)} · {fmt(result.coverage * 100)}% ({points.length}/{history.traffic.length})</strong></div>
           </div>
-          <div style={{ color: "#a9bad4", fontSize: 11 }}>Available hourly values: metric {metricHours}/{history.values.length} · traffic {trafficHours}/{history.traffic.length} · matched {points.length}/{history.traffic.length}. Missing data is not treated as zero.</div>
-          {periods && <div style={{ ...card, color: "#cbd5e1", fontSize: 12 }}>
-            <strong>Relationship over time:</strong>{" "}
-            Recent 7 days PCC {periods.recent.pcc === null ? "unavailable" : periods.recent.pcc.toFixed(2)} ({periods.recent.paired}/{periods.recent.hours} paired hours)
-            {" · "}Earlier {historyDays - 7} days PCC {periods.earlier.pcc === null ? "unavailable" : periods.earlier.pcc.toFixed(2)} ({periods.earlier.paired}/{periods.earlier.hours} paired hours).
-            {periods.recent.pcc !== null && periods.earlier.pcc !== null && Math.abs(periods.recent.pcc - periods.earlier.pcc) >= 0.5
-              && <div role="status" style={{ color: "#fbbf24" }}>Correlation differs by at least 0.5 between periods; the older relationship may not represent recent conditions.</div>}
-            <div style={{ color: "#a9bad4", fontSize: 11 }}>Each comparison needs 24 paired hours, 50% coverage and variation. PCC only compares correlation; similar values do not rule out other changes.</div>
-          </div>}
-          {result.reason && result.estimate !== null && <div role="status" style={{ color: "#fbbf24" }}>{result.reason}</div>}
-          {result.extrapolated && <div role="status" style={{ color: "#fbbf24" }}>Extrapolation: this scenario is allowed, but traffic is outside the observed range ({fmt(Math.min(...points.map(p => p.traffic)))}–{fmt(Math.max(...points.map(p => p.traffic)))}); {result.estimate === null ? "no validated prediction is shown." : "real results may differ from the model."}</div>}
-          {result.estimate !== null && !result.constantRate && <div>Approximate 95% prediction range: <strong>{text(result.lower)} – {text(result.upper)}</strong>. Held-out error improvement versus a constant baseline: {result.validationImprovement === null ? "unavailable" : `${fmt(result.validationImprovement * 100)}%`}.</div>}
-          {denominatorMatches && result.estimate !== null && <div>Estimated {context.mobileSession ? "affected sessions" : "failed requests"}: <strong>{fmt(result.scenarioTraffic * result.estimate / 100)} per hour</strong> under this scenario.</div>}
-          {result.estimate !== null && comparableThresholds && <div>Threshold status: <strong>{severity(result.baselineValue)} → {severity(result.estimate)}</strong> (warning {text(warningThreshold)}, critical {text(criticalThreshold)}).</div>}
-          {result.estimate !== null && warningThreshold !== undefined && criticalThreshold !== undefined && !comparableThresholds && <div>Threshold status is not compared because the configured thresholds may not apply to hourly totals.</div>}
           {points.length > 0 && <div style={card}><strong>Historical traffic vs. metric</strong>
             <svg viewBox="0 0 570 250" role="img" aria-label="Historical paired hourly traffic and metric values with scenario estimate" style={{ width: "100%", maxHeight: 280, display: "block" }}>
               <g aria-label="Traffic axis">
@@ -227,6 +196,21 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
             </div>
             <p style={{ color: "#a9bad4", fontSize: 11, margin: "6px 0 0" }}>This is not a timeline. Each blue dot pairs traffic (X) with the metric (Y) in one observed hour. {result.estimate !== null ? "Changing traffic moves the yellow scenario; the axes expand as needed, so historical dots may appear closer together but their values do not change. The line shows the change from the observed average, not a guarantee or proof of cause." : "No scenario dot or line is shown without an estimate."}</p>
           </div>}
+          <div style={{ color: "#a9bad4", fontSize: 11 }}>Available hourly values: metric {metricHours}/{history.values.length} · traffic {trafficHours}/{history.traffic.length} · matched {points.length}/{history.traffic.length}. Missing data is not treated as zero.</div>
+          {periods && <div style={{ ...card, color: "#cbd5e1", fontSize: 12 }}>
+            <strong>Relationship over time:</strong>{" "}
+            Recent 7 days PCC {periods.recent.pcc === null ? "unavailable" : periods.recent.pcc.toFixed(2)} ({periods.recent.paired}/{periods.recent.hours} paired hours)
+            {" · "}Earlier {historyDays - 7} days PCC {periods.earlier.pcc === null ? "unavailable" : periods.earlier.pcc.toFixed(2)} ({periods.earlier.paired}/{periods.earlier.hours} paired hours).
+            {periods.recent.pcc !== null && periods.earlier.pcc !== null && Math.abs(periods.recent.pcc - periods.earlier.pcc) >= 0.5
+              && <div role="status" style={{ color: "#fbbf24" }}>Correlation differs by at least 0.5 between periods; the older relationship may not represent recent conditions.</div>}
+            <div style={{ color: "#a9bad4", fontSize: 11 }}>Each comparison needs 24 paired hours, 50% coverage and variation. PCC only compares correlation; similar values do not rule out other changes.</div>
+          </div>}
+          {result.reason && result.estimate !== null && <div role="status" style={{ color: "#fbbf24" }}>{result.reason}</div>}
+          {result.extrapolated && <div role="status" style={{ color: "#fbbf24" }}>Extrapolation: this scenario is allowed, but traffic is outside the observed range ({fmt(Math.min(...points.map(p => p.traffic)))}–{fmt(Math.max(...points.map(p => p.traffic)))}); {result.estimate === null ? "no validated prediction is shown." : "real results may differ from the model."}</div>}
+          {result.estimate !== null && !result.constantRate && <div>Approximate 95% prediction range: <strong>{text(result.lower)} – {text(result.upper)}</strong>. Held-out error improvement versus a constant baseline: {result.validationImprovement === null ? "unavailable" : `${fmt(result.validationImprovement * 100)}%`}.</div>}
+          {denominatorMatches && result.estimate !== null && <div>Estimated {context.mobileSession ? "affected sessions" : "failed requests"}: <strong>{fmt(result.scenarioTraffic * result.estimate / 100)} per hour</strong> under this scenario.</div>}
+          {result.estimate !== null && comparableThresholds && <div>Threshold status: <strong>{severity(result.baselineValue)} → {severity(result.estimate)}</strong> (warning {text(warningThreshold)}, critical {text(criticalThreshold)}).</div>}
+          {result.estimate !== null && warningThreshold !== undefined && criticalThreshold !== undefined && !comparableThresholds && <div>Threshold status is not compared because the configured thresholds may not apply to hourly totals.</div>}
           <div style={{ color: "#a9bad4", fontSize: 11 }}>History: {new Date(history.startMs).toLocaleString()} – {new Date(history.endMs).toLocaleString()}, hourly. Baseline is the mean of paired hours over this history, not necessarily the selected bucket or current value. {context.mobileSession ? "Mobile session starts may be delayed; the latest two hours are excluded. " : ""}This is an association-based what-if, not evidence of causation or a guarantee. Workload mix, saturation and other factors may change the result.</div>
         </div>}
       </div>
