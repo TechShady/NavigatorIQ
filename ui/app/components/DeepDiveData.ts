@@ -54,36 +54,6 @@ function historyQuery(metric: HeatMetricConfig, target: DeepDiveTarget | undefin
   return { query, scope: dimension ? `Dimension: ${dimension} = ${queryValue}` : scoped ? `Entity: ${target?.label}${target?.page ? " (application-level; page not filtered)" : ""}` : "Persona-wide (entity history unavailable)" };
 }
 
-async function withConcurrency<T>(tasks: (() => Promise<T>)[], maxConcurrent: number): Promise<T[]> {
-  const results: T[] = new Array(tasks.length);
-  let index = 0;
-  async function worker() {
-    while (index < tasks.length) {
-      const i = index++;
-      results[i] = await tasks[i]();
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(maxConcurrent, tasks.length) }, worker));
-  return results;
-}
-
-async function retryBusy<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
-  let delay = 2000;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (attempt < maxRetries && err instanceof Error && err.message.includes("BUSY_SCHEDULER_TENANT")) {
-        await new Promise(resolve => setTimeout(resolve, delay));
-        delay *= 2;
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw new Error("unreachable");
-}
-
 export async function fetchDeepDiveSeries(
   metrics: HeatMetricConfig[], target: DeepDiveTarget | undefined, endMs: number, bucketMs: number, analysisDays: number = 30, execute: DetailQuery = executeDetailQuery,
 ): Promise<{ series: DeepDiveSeries[]; errors: string[]; startMs: number }> {
@@ -96,7 +66,7 @@ export async function fetchDeepDiveSeriesRange(
   shouldContinue: () => boolean = () => true, adaptiveScanLimit = false, execute: DetailQuery = executeDetailQuery,
 ): Promise<{ series: DeepDiveSeries[]; errors: string[]; startMs: number }> {
   const chunks = dqlHistoryChunks(startMs, endMs, bucketMs, maxBuckets);
-  const results = await withConcurrency(metrics.map(metric => async () => {
+  const results = await Promise.all(metrics.map(async metric => {
     try {
       const values: (number | null)[] = [];
       let scope = "";
@@ -105,7 +75,7 @@ export async function fetchDeepDiveSeriesRange(
         const from = JSON.stringify(new Date(chunk.startMs).toISOString());
         const to = JSON.stringify(new Date(chunk.endMs).toISOString());
         const built = historyQuery(metric, target, from, to, `${bucketMs / 60000}m`);
-        const records = await retryBusy(() => execute(built.query, true));
+        const records = await execute(built.query, true);
         return { records, scope: built.scope, chunk };
       };
       const rateHistory = isFrontendSessionErrorRateQuery(metric.dqlQuery);
@@ -137,7 +107,7 @@ export async function fetchDeepDiveSeriesRange(
     } catch (error) {
       return { error: `${metric.label}: ${error instanceof Error ? error.message : String(error)}` };
     }
-  }), 3);
+  }));
   return {
     series: results.flatMap(result => result.series ? [result.series] : []),
     errors: results.flatMap(result => result.error ? [result.error] : []),

@@ -26,29 +26,62 @@ export function createDetailQuery(segments: FilterSegments): DetailQuery {
   return (query, requireComplete) => executeDetailQuery(query, requireComplete, snapshot);
 }
 
+const MAX_CONCURRENT_QUERIES = 5;
+let activeQueries = 0;
+const queryQueue: (() => void)[] = [];
+
+function acquireQuerySlot(): Promise<void> {
+  if (activeQueries < MAX_CONCURRENT_QUERIES) { activeQueries++; return Promise.resolve(); }
+  return new Promise(resolve => queryQueue.push(resolve));
+}
+
+function releaseQuerySlot(): void {
+  const next = queryQueue.shift();
+  if (next) { next(); } else { activeQueries--; }
+}
+
 export async function executeDetailQuery(query: string, requireComplete = false, filterSegments?: FilterSegments): Promise<Record<string, unknown>[]> {
-  const start = await queryExecutionClient.queryExecute({ body: { query, requestTimeoutMilliseconds: 30000, ...(filterSegments?.length ? { filterSegments } : {}) } });
-  let response = start;
-  const deadline = Date.now() + 180000;
-  while (response.state === "RUNNING" || response.state === "NOT_STARTED") {
-    if (!start.requestToken) throw new Error("Query is running but did not return a polling token.");
-    if (Date.now() >= deadline) throw new Error("Query timed out while waiting for results.");
-    response = await queryExecutionClient.queryPoll({ requestToken: start.requestToken, requestTimeoutMilliseconds: 10000 });
-    if (response.state === "RUNNING" || response.state === "NOT_STARTED") await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  if (response.state !== "SUCCEEDED" || !response.result) throw new Error(`Query did not succeed (${response.state}).`);
-  if (requireComplete) {
-    const metadata = response.result.metadata.grail;
-    const warnings = metadata?.notifications?.filter(notification => notification.severity === "WARN" || notification.severity === "ERROR"
-      || /LIMIT|TRUNCAT|SAMPL|PARTIAL/i.test(notification.notificationType ?? ""));
-    if (metadata?.sampled || warnings?.length) {
-      const message = `Query completeness could not be established: ${warnings?.map(warning => warning.message ?? warning.notificationType).join("; ") || "sampled result"}`;
-      if (!metadata?.sampled && warnings?.length && warnings.every(isScanLimitNotification)) throw new HistoryScanLimitError(message);
-      throw new Error(message);
+  await acquireQuerySlot();
+  try {
+    let start: Awaited<ReturnType<typeof queryExecutionClient.queryExecute>> | undefined;
+    let delay = 2000;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        start = await queryExecutionClient.queryExecute({ body: { query, requestTimeoutMilliseconds: 30000, ...(filterSegments?.length ? { filterSegments } : {}) } });
+        break;
+      } catch (err) {
+        if (attempt < 3 && err instanceof Error && err.message.includes("BUSY_SCHEDULER_TENANT")) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          delay *= 2;
+          continue;
+        }
+        throw err;
+      }
     }
+    let response = start!;
+    const deadline = Date.now() + 180000;
+    while (response.state === "RUNNING" || response.state === "NOT_STARTED") {
+      if (!start!.requestToken) throw new Error("Query is running but did not return a polling token.");
+      if (Date.now() >= deadline) throw new Error("Query timed out while waiting for results.");
+      response = await queryExecutionClient.queryPoll({ requestToken: start!.requestToken, requestTimeoutMilliseconds: 10000 });
+      if (response.state === "RUNNING" || response.state === "NOT_STARTED") await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    if (response.state !== "SUCCEEDED" || !response.result) throw new Error(`Query did not succeed (${response.state}).`);
+    if (requireComplete) {
+      const metadata = response.result.metadata.grail;
+      const warnings = metadata?.notifications?.filter(notification => notification.severity === "WARN" || notification.severity === "ERROR"
+        || /LIMIT|TRUNCAT|SAMPL|PARTIAL/i.test(notification.notificationType ?? ""));
+      if (metadata?.sampled || warnings?.length) {
+        const message = `Query completeness could not be established: ${warnings?.map(warning => warning.message ?? warning.notificationType).join("; ") || "sampled result"}`;
+        if (!metadata?.sampled && warnings?.length && warnings.every(isScanLimitNotification)) throw new HistoryScanLimitError(message);
+        throw new Error(message);
+      }
+    }
+    if (response.result.records.some(record => record === null)) throw new Error("Query returned an invalid record.");
+    return response.result.records.filter((record): record is NonNullable<typeof record> => record !== null);
+  } finally {
+    releaseQuerySlot();
   }
-  if (response.result.records.some(record => record === null)) throw new Error("Query returned an invalid record.");
-  return response.result.records.filter((record): record is NonNullable<typeof record> => record !== null);
 }
 
 export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes: number, execute: DetailQuery = executeDetailQuery): Promise<{ values: number[]; bucketMs: number; startMs: number; endMs: number }> {
