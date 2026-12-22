@@ -1107,6 +1107,7 @@ interface EntityRow {
   avgValue: number;
   prevValue?: number;
   sessions?: number;
+  requestCount?: number;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -1640,6 +1641,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
                 displayName: rec.displayName, dimensionField: dimension, dimensionValue: rec.dimensionValue,
                 avgValue: value,
                 sessions: rec.sessions != null ? Number(rec.sessions) : undefined,
+                requestCount: rec.requests != null ? Number(rec.requests) : undefined,
               };
             };
             const previous = new Map(prevRecords.map(parse).map(row => [row.dimensionValue, row.avgValue]));
@@ -1709,6 +1711,9 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
                   {row.sub && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.sub}</div>}
                   {row.sessions != null && row.sessions > 0 && (
                     <div style={{ fontSize: 10, color: "rgba(255,255,255,0.22)", marginTop: 1 }}>{formatCount(row.sessions)} sessions</div>
+                  )}
+                  {row.requestCount != null && row.requestCount > 0 && (
+                    <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)", marginTop: 1 }}>{formatCount(row.requestCount)} req</div>
                   )}
                 </div>
                 {showDelta && (

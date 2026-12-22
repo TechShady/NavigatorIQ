@@ -224,13 +224,14 @@ export function buildEntityBreakdownQuery(metricKey: string, entityField: string
     ? `failures=${metric.aggregation}(${dimensionMetricKey(metric.metricKey)}, scalar:true), requests=${metric.aggregation}(${dimensionMetricKey(configuredRatio)}, scalar:true)`
     : `val=${metric?.aggregation ?? (count ? "sum" : "avg")}(${key}, scalar:true)`;
   const value = ratio || configuredRatio ? "if(requests > 0, failures * 100.0 / requests)" : scale === 1 ? "val" : `val * ${scale}`;
+  const isRatio = ratio || configuredRatio;
   return `timeseries ${aggregation}, from:${from}, to:${to}, by:{${field}}
 | filter isNotNull(${field})
 | fieldsAdd avg=${value}
 | filter isNotNull(avg)
-| sort avg desc
+| sort ${isRatio ? "requests" : "avg"} desc
 | limit 10
-| fields entityId=${field === entityDimension ? `toString(${field})` : '""'}, dimensionValue=toString(${field}), displayName=${name}, avg`;
+| fields entityId=${field === entityDimension ? `toString(${field})` : '""'}, dimensionValue=toString(${field}), displayName=${name}, avg${isRatio ? ", requests" : ""}`;
 }
 
 export function buildMetricDimensionQuery(metric: HeatMetricConfig, rowField: string, rowValue: string, chartField: string, from: string, to: string, scale: number): string {
