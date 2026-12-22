@@ -229,7 +229,7 @@ export function buildEntityBreakdownQuery(metricKey: string, entityField: string
 | filter isNotNull(${field})
 | fieldsAdd avg=${value}
 | filter isNotNull(avg)
-| sort ${isRatio ? "requests" : "avg"} desc
+| sort ${isRatio ? "failures" : "avg"} desc
 | limit 10
 | fields entityId=${field === entityDimension ? `toString(${field})` : '""'}, dimensionValue=toString(${field}), displayName=${name}, avg${isRatio ? ", requests" : ""}`;
 }
