@@ -466,6 +466,7 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
   ],
   sre: [
     { label: "Errors", metricKey: "dt.service.request.failure_count", aggregation: "sum", isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
+    { label: "Error Rate", metricKey: "dt.service.request.failure_count", denominatorKey: "dt.service.request.count", aggregation: "sum", type: "ratio", isTraffic: false, displayUnit: "pct", warningThreshold: 5, criticalThreshold: 10, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
     { label: "Traffic", metricKey: "dt.service.request.count", aggregation: "sum", isTraffic: true, displayUnit: "count" },
     { label: "Latency", metricKey: "dt.service.request.response_time", aggregation: "avg", isTraffic: false, displayUnit: "ns->ms", warningThreshold: 500, criticalThreshold: 2000, exploreAppPath: "dynatrace.services", dimensionConfig: { dimensions: "dt.smartscape.service", label: "by Service" } },
     { label: "CPU Saturation", metricKey: "dt.host.cpu.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" } },

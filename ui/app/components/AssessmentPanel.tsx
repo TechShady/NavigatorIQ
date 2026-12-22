@@ -1183,11 +1183,16 @@ function DeploymentAssessment({ deploymentBuckets, heatScores, bucketLabel, buck
             {analysis.deploymentEvents.map((evt, i) => {
               const impactLabel = evt.impact === "improved" ? "Lower heat" : evt.impact === "degraded" ? "Higher heat" : evt.impact === "neutral" ? "Unchanged" : "Comparison unavailable";
               const available = deploymentBuckets.length === heatScores.length + 1 && bucketDetails[evt.index]?.bucketIndex === evt.index;
+              const detail = bucketDetails[evt.index];
+              const primaryDriver = evt.impact === "degraded" && detail
+                ? detail.metrics.filter((m) => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore)[0]
+                : undefined;
               return (
                 <AssessmentBucketRow key={evt.index} title={`Deployment #${i + 1} · Bucket ${evt.index + 1}`} status={impactLabel}
                   tone={evt.impact === "improved" ? "green" : evt.impact === "degraded" ? "red" : "neutral"}
                   before={evt.beforeScore} current={deploymentBuckets.length === heatScores.length + 1 && Number.isFinite(heatScores[evt.index]) ? heatScores[evt.index] : null} after={evt.afterScore}
-                  available={available} onSelect={() => onSelectBucket(evt.index)} />
+                  available={available} onSelect={() => onSelectBucket(evt.index)}
+                  primaryDriver={primaryDriver ? { label: primaryDriver.label, zScore: primaryDriver.zScore } : undefined} />
               );
             })}
           </div>
