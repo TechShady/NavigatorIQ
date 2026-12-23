@@ -4,14 +4,13 @@ import { useWatchpoints } from "./WatchpointContext";
 const button: React.CSSProperties = { background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.4)", borderRadius: 6, color: "#a9ceff", padding: "5px 10px", cursor: "pointer", fontSize: 13 };
 const pct = (value: number | null) => value === null ? "unavailable" : `${(value * 100).toFixed(1)}%`;
 
-export function WatchpointsOverview({ appName = "" }: { appName?: string }) {
+export function WatchpointsOverview({ appName = "", headless = false }: { appName?: string; headless?: boolean }) {
   const context = useWatchpoints();
   if (!context) return null;
   const items = context.items.filter(item => item.persona === context.persona);
   if (!context.loading && !context.error && !items.length) return null;
-  return <section style={{ padding: 16, marginBottom: 16, border: "1px solid rgba(69,137,255,0.35)", borderRadius: 8, color: "#e8eeff" }}>
-    <strong>Saved watchpoints</strong>
-    <div style={{ fontSize: 12, marginTop: 4 }}>Evaluated on app open or refresh using new data only, up to the latest 30 days. No alerts are created.</div>
+  return <section style={headless ? { color: "#e8eeff" } : { padding: 16, marginBottom: 16, border: "1px solid rgba(69,137,255,0.35)", borderRadius: 8, color: "#e8eeff" }}>
+    {!headless && <><strong>Saved watchpoints</strong><div style={{ fontSize: 12, marginTop: 4 }}>Evaluated on app open or refresh using new data only, up to the latest 30 days. No alerts are created.</div></>}
     {context.loading && <div role="status">Loading watchpoints…</div>}
     {context.error && <div role="alert">{context.error}</div>}
     {items.map(item => {

@@ -42,7 +42,6 @@ import { PersonaHealthIndicator } from "../components/PersonaHealthIndicator";
 import type { PersonaHealthStatus } from "../components/PersonaHealthProbe";
 import { SettingsPanel } from "../components/SettingsPanel";
 import { WatchpointProvider } from "../components/WatchpointContext";
-import { WatchpointsOverview } from "../components/WatchpointViews";
 import { AssessmentPanel } from "../components/AssessmentPanel";
 import { ForecastModal } from "../components/ForecastModal";
 import { HelpModal } from "../components/HelpModal";
@@ -809,7 +808,6 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
       <div className="iq-content">
         <div className="iq-main">
           {dtIntelligenceEnabled && <DTIWrapper buildPrompt={buildDTPrompt} />}
-          <WatchpointsOverview appName={appName} />
           {settingsSaveError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>{settingsSaveError}</div>}
           {timeframeError && <div role="alert" style={{ color: "#F87171", marginBottom: 12, fontSize: 12 }}>{timeframeError}</div>}
           {appName && <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 12, marginBottom: 10 }}>Application: {appName}. Problem and deployment overlays are environment-wide; saved watchpoints show their own application filters.</div>}
@@ -823,7 +821,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
             </div>
           )}
           {(isLoading || dqlErrors.length === 0 || assessment.heatScores.length > 0) && (
-            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} />
+            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} appName={appName} />
           )}
         </div>
       </div>

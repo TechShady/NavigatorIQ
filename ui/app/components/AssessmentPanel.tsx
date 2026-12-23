@@ -1,4 +1,4 @@
-import { PopupWindow, PopupCloseButton } from "./PopupWindow";
+﻿import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
@@ -1586,6 +1586,22 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
 
       {davisProblemCounts && davisProblemCounts.some((count) => count > 0) && (
         <ProblemAssessment counts={davisProblemCounts} heatScores={assessment.heatScores} bucketLabel={assessment.bucketLabel} bucketDetails={assessment.bucketDetails} onSelectBucket={handleSelectBucket} />
+      )}
+
+      {/* Saved Watchpoints */}
+      {Boolean(watchpointContext?.loading || watchpointContext?.error || (watchpointContext?.items.filter(i => i.persona === watchpointContext.persona).length ?? 0) > 0) && (
+        <>
+          <SectionHeader
+            title="Saved Watchpoints"
+            description="Evaluated on app open or refresh using new data only, up to the latest 30 days. No alerts are created."
+            expanded={watchpointsOpen}
+            controls={watchpointsId}
+            onToggle={() => setWatchpointsOpen(v => !v)}
+          />
+          <div id={watchpointsId} hidden={!watchpointsOpen}>
+            <WatchpointsOverview appName={appName} headless />
+          </div>
+        </>
       )}
 
       {/* Bucket diagnosis panel */}
