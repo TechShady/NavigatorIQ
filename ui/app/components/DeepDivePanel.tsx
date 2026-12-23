@@ -315,13 +315,33 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
             <div style={card}><strong>Leading indicators for {candidate.metric.label}</strong><IndicatorChart title="Leading indicators versus baseline" indicators={result.analysis.indicators} /><Indicators indicators={result.analysis.indicators} bucketMs={bucketMs} /></div>
             <div style={card}><strong>Metric pairs</strong>
               <PairChart pairs={result.analysis.pairs} primaryLabel={candidate.metric.label} />
-              {!result.analysis.currentAvailable ? <div>The selected bucket has no primary-metric history; pairs cannot be determined.</div>
-                : !result.analysis.currentElevated ? <div>The primary metric was not elevated in this bucket against its 30-day baseline; no pairs qualify.</div>
+              {!result.analysis.currentAvailable ? <div>The selected bucket has no primary-metric history; same-bucket pairs cannot be determined.</div>
+                : !result.analysis.currentElevated ? <div>The primary metric was not elevated in this bucket against its 30-day baseline; no same-bucket pairs qualify.</div>
                 : result.analysis.pairs.length === 0 ? <div>No other available non-traffic metric was elevated in the selected bucket. Missing series cannot be ruled out.</div>
                   : result.analysis.pairs.map(pair => <div key={pair.label} style={{ marginTop: 8 }}>
                     <strong>{candidate.metric.label} + {pair.label}</strong>: {pair.count}/{pair.valid} comparable buckets ({pct(pair.count, pair.valid)}); {pair.count}/{pair.primaryCount} primary spikes ({pct(pair.count, pair.primaryCount)}).
                     <div style={{ marginTop: 5 }}>Leading indicators for this pair:</div><IndicatorChart title="Pair precursors versus baseline" indicators={pair.indicators} /><Indicators indicators={pair.indicators} bucketMs={bucketMs} />
                   </div>)}
+              {(() => {
+                const pairLabels = new Set(result.analysis.pairs.map(p => p.label));
+                const strongLeads = result.analysis.indicators.filter(ind =>
+                  !pairLabels.has(ind.label) &&
+                  ind.count >= 3 &&
+                  ind.count / ind.eligible >= 0.2 &&
+                  (!ind.baselineEligible || ind.count / ind.eligible - ind.baselineCount / ind.baselineEligible >= 0.1)
+                );
+                if (!strongLeads.length) return null;
+                return <>
+                  <div style={{ marginTop: 14, fontWeight: 600, marginBottom: 4 }}>Historically leading metrics</div>
+                  <div style={{ opacity: 0.7, marginBottom: 8 }}>These metrics precede {candidate.metric.label} spikes significantly more often than non-spike buckets. Association is by historical pattern, not same-bucket co-elevation.</div>
+                  {strongLeads.map(ind => <div key={ind.label} style={{ marginTop: 8 }}>
+                    <strong>{ind.label}</strong>: precedes {pct(ind.count, ind.eligible)} of eligible spike buckets vs {pct(ind.baselineCount, ind.baselineEligible)} baseline
+                    {ind.baselineEligible ? ` (+${((ind.count / ind.eligible - ind.baselineCount / ind.baselineEligible) * 100).toFixed(1)} pp)` : ""}.
+                    {" "}Median lead: {((ind.medianLeadBuckets ?? 0) * bucketMs / 60000).toFixed(1)} min.
+                    {" "}Episode-onset support: {pct(ind.episodeCount, ind.episodeEligible)}.
+                  </div>)}
+                </>;
+              })()}
             </div>
             <div style={card}><strong>Held-out watchpoint evaluation</strong>
               {watchpoint ? <>
