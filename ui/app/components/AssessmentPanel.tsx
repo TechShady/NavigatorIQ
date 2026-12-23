@@ -129,7 +129,7 @@ function BucketDiagPanel({
   >(null);
 
   const execute = useDetailQuery();
-  const [contributors, setContributors] = useState<{ name: string; labels: string[] }[] | null>(null);
+  const [contributors, setContributors] = useState<{ name: string; labels: string[]; entityId?: string }[] | null>(null);
   const [contributorsLoading, setContributorsLoading] = useState(false);
   useEffect(() => {
     if (!from || !to || !heatMetrics) return;
@@ -138,7 +138,7 @@ function BucketDiagPanel({
     let active = true;
     setContributorsLoading(true);
     async function run() {
-      const entityMap = new Map<string, string[]>();
+      const entityMap = new Map<string, { labels: string[]; entityId?: string }>();
       await Promise.all(hotMetrics.map(async m => {
         const fullMetric = heatMetrics!.find(hm => hm.label === m.label);
         if (!fullMetric) return;
@@ -151,17 +151,18 @@ function BucketDiagPanel({
           for (const rec of records) {
             if (typeof rec.displayName === "string" && rec.displayName) {
               const existing = entityMap.get(rec.displayName);
-              if (existing) { if (!existing.includes(m.label)) existing.push(m.label); }
-              else entityMap.set(rec.displayName, [m.label]);
+              const eid = typeof rec.entityId === "string" ? rec.entityId : undefined;
+              if (existing) { if (!existing.labels.includes(m.label)) existing.labels.push(m.label); }
+              else entityMap.set(rec.displayName, { labels: [m.label], entityId: eid });
             }
           }
         } catch { /* skip failed queries */ }
       }));
       return [...entityMap.entries()]
-        .filter(([, labels]) => labels.length >= 2)
-        .sort((a, b) => b[1].length - a[1].length)
+        .filter(([, v]) => v.labels.length >= 2)
+        .sort((a, b) => b[1].labels.length - a[1].labels.length)
         .slice(0, 5)
-        .map(([name, labels]) => ({ name, labels }));
+        .map(([name, v]) => ({ name, labels: v.labels, entityId: v.entityId }));
     }
     run()
       .then(result => { if (active) setContributors(result); })
@@ -367,7 +368,28 @@ function BucketDiagPanel({
             <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 5 }}>
               {concurrent.map((m, i) => {
                 const col = m.zScore >= 2.5 ? "#FF073A" : m.zScore >= 1.5 ? "#FF3D9A" : "#FFF04D";
-                return (
+                const metric = heatMetrics?.find(hm => hm.label === m.label);
+                const canDrill = !!m.metricKey;
+                const handleChipClick = () => {
+                  if (!m.metricKey) return;
+                  if (metric && (metric.type === "dql" || metric.dqlQuery?.trim())) {
+                    const q = buildDqlDrilldownQuery(metric, from ?? "now()-2h", to ?? "now()", `${intervalMinutes ?? 5}m`);
+                    if (q) { setExploreMetric({ kind: "dql", query: q, metric, bucketRange: m.bucketRange }); return; }
+                  }
+                  if (metric && buildConversionDrilldownQuery(metric, metric.dimensionConfig?.dimensions?.trim() || "dimension", from ?? "now()-2h", to ?? "now()", `${intervalMinutes ?? 5}m`)) {
+                    setExploreMetric({ kind: "conversion", metric, bucketRange: m.bucketRange }); return;
+                  }
+                  const key = metric?.metricKey === "dt.service.request.failure_count" && metric.type === "ratio" && metric.denominatorKey === "dt.service.request.count"
+                    ? "dt.service.request.failure_rate"
+                    : m.metricKey === "dt.service.response.time" ? "dt.service.request.response_time" : m.metricKey;
+                  setExploreMetric({ kind: "metric", key, label: m.label, bucketRange: m.bucketRange, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
+                };
+                return canDrill ? (
+                  <button key={i} title={`Follow the Red for ${m.label}`} onClick={handleChipClick}
+                    style={{ fontSize: 11, padding: "3px 8px", borderRadius: 4, background: `${col}18`, border: `1px solid ${col}45`, color: col, fontWeight: 600, cursor: "pointer" }}>
+                    {m.label} +{m.zScore.toFixed(1)}{String.fromCharCode(963)} {String.fromCharCode(8599)}
+                  </button>
+                ) : (
                   <span key={i} style={{ fontSize: 11, padding: "3px 8px", borderRadius: 4, background: `${col}18`, border: `1px solid ${col}45`, color: col, fontWeight: 600 }}>
                     {m.label} +{m.zScore.toFixed(1)}{String.fromCharCode(963)}
                   </span>
@@ -392,10 +414,27 @@ function BucketDiagPanel({
             Top Contributors (across metrics)
           </div>
           {contributors.map((c, i) => (
-            <div key={i} style={{ marginBottom: 5, fontSize: 11 }}>
-              <span style={{ color: "rgba(255,255,255,0.4)", marginRight: 6 }}>{i + 1}.</span>
-              <span style={{ color: "#C9D8F0", fontWeight: 600 }}>{c.name}</span>
-              <span style={{ color: "rgba(255,255,255,0.3)", marginLeft: 6 }}>{String.fromCharCode(8212)} {c.labels.length} metrics: {c.labels.join(", ")}</span>
+            <div key={i} style={{ marginBottom: 7, fontSize: 11 }}>
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 5 }}>
+                <span style={{ color: "rgba(255,255,255,0.4)" }}>{i + 1}.</span>
+                {c.entityId ? (
+                  <button
+                    onClick={() => { try { window.open(`${getEnvironmentUrl()}/ui/entity/${c.entityId}`, "_blank"); } catch { window.open(`/ui/entity/${c.entityId}`, "_blank"); }}}
+                    title={`Open ${c.name} in Dynatrace`}
+                    style={{ background: "none", border: "none", color: "#a9ceff", fontWeight: 600, cursor: "pointer", padding: 0, fontSize: 11, textDecoration: "underline", textDecorationStyle: "dotted" as const }}
+                  >{c.name}</button>
+                ) : (
+                  <span style={{ color: "#C9D8F0", fontWeight: 600 }}>{c.name}</span>
+                )}
+                {c.entityId?.startsWith("SERVICE-") && c.labels.some(l => /error|fail/i.test(l)) && (
+                  <button
+                    onClick={() => { try { window.open(`${getEnvironmentUrl()}/ui/apps/dynatrace.distributed-tracing/?entityId=${c.entityId}`, "_blank"); } catch { window.open(`/ui/apps/dynatrace.distributed-tracing/?entityId=${c.entityId}`, "_blank"); }}}
+                    title="Open distributed traces for this service"
+                    style={{ background: "rgba(69,137,255,0.12)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 3, color: "#a9ceff", fontSize: 10, padding: "1px 5px", cursor: "pointer", lineHeight: 1.4 }}
+                  >Traces {String.fromCharCode(8599)}</button>
+                )}
+              </div>
+              <div style={{ color: "rgba(255,255,255,0.3)", marginTop: 2 }}>{c.labels.length} metrics: {c.labels.join(", ")}</div>
             </div>
           ))}
         </div>
