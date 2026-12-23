@@ -1110,6 +1110,34 @@ interface EntityRow {
   requestCount?: number;
 }
 
+// ─── FTR Sparkline ───────────────────────────────────────────────────────────
+
+function FtrSparkline({ metricKey, metricLabel, cfg, row, metric, execute }: {
+  metricKey: string; metricLabel: string; cfg: EntityConfig; row: EntityRow;
+  metric: HeatMetricConfig | undefined; execute: ReturnType<typeof useDetailQuery>;
+}) {
+  const [values, setValues] = useState<number[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    fetchRowSparkline(metricKey, metricLabel, cfg, row, 1, 5, metric, execute)
+      .then(v => { if (active) setValues(v); })
+      .catch(() => { if (active) setValues([]); });
+    return () => { active = false; };
+  }, [metricKey, metricLabel, row.dimensionValue, metric?.label]);
+  if (!values?.length) return null;
+  const max = Math.max(...values.filter(isFinite));
+  const min = Math.min(...values.filter(isFinite));
+  const range = max - min || 1;
+  const pts = values.map((v, i) =>
+    `${(i / Math.max(values.length - 1, 1)) * 76},${22 - ((isFinite(v) ? v - min : 0) / range) * 18}`
+  ).join(" ");
+  return (
+    <svg width={80} height={24} style={{ flexShrink: 0, opacity: 0.65 }}>
+      <polyline points={pts} fill="none" stroke="#4589FF" strokeWidth={1.5} strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 interface ExploreModalProps {
@@ -1724,6 +1752,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
                 <div style={{ fontSize: 13, fontWeight: 700, color: i === 0 ? "#FF3D9A" : i < 3 ? "#FFF04D" : "#10B981", flexShrink: 0 }}>
                   {selectedMetric?.displayUnit && cfg.queryType !== "frontend" ? makeMetricFmt(selectedMetric.displayUnit)(row.avgValue) : formatVal(row.avgValue, cfg.valueUnit)}
                 </div>
+                <FtrSparkline metricKey={metricKey} metricLabel={metricLabel} cfg={cfg} row={row} metric={selectedMetric} execute={execute} />
                 {/* Action chips */}
                 <FtrPillGroup settings={ftrPills}>
                   <FtrPill id="open" settings={ftrPills}>{drilldownLinkTemplate?.trim() ? <FtrLinkButton template={drilldownLinkTemplate} row={row.displayName} /> : <button

@@ -8,13 +8,16 @@ import { HotnessAssistButton, HotnessAssistPanel } from "./HotnessAssist";
 import { HotnessForecastPanel } from "./HotnessForecastPanel";
 import { HotnessCalendarPanel } from "./HotnessCalendarPanel";
 import { ConversionExploreModal, DqlExploreModal, ExploreModal, resolveDeepDiveTarget } from "./ExploreModal";
-import { buildConversionDrilldownQuery, buildDqlDrilldownQuery } from "../queries";
+import { buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery } from "../queries";
+import { metricEntityField } from "./DeepDiveData";
+import { useDetailQuery } from "./SegmentQueryContext";
 import { selectDeepDiveCandidates } from "../deepDiveAnalysis";
 import { analyzeProblemBuckets } from "../problemAssessment";
 import { DeepDivePanel } from "./DeepDivePanel";
 import type { DeepDiveCandidate } from "./DeepDivePanel";
 import { historySupportsRanking, investigationKey, rankInvestigations } from "../investigateNext";
 import { useWatchpoints } from "./WatchpointContext";
+import { WatchpointsOverview } from "./WatchpointViews";
 
 interface HealthReading { score: number; ts: number; }
 
@@ -41,6 +44,7 @@ interface AssessmentPanelProps {
   deepDiveAnalysisDays?: number;
   disableHistoricalTools?: boolean;
   ftrPills?: FtrPillSettings;
+  appName?: string;
 }
 
 // ─── Drag hook ─────────────────────────────────────────────────────────────
@@ -115,6 +119,7 @@ function BucketDiagPanel({
   deepDiveRiskZ: number;
   deepDiveLookback: number;
   ftrPills?: FtrPillSettings;
+  appName?: string;
 }) {
   const [exploreMetric, setExploreMetric] = useState<
     | { kind: "metric"; key: string; label: string; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"]; dimensionConfig?: { dimensions: string; label?: string }; drilldownLinkTemplate?: string }
@@ -122,7 +127,49 @@ function BucketDiagPanel({
     | { kind: "conversion"; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
     | null
   >(null);
-  
+
+  const execute = useDetailQuery();
+  const [contributors, setContributors] = useState<{ name: string; labels: string[] }[] | null>(null);
+  const [contributorsLoading, setContributorsLoading] = useState(false);
+  useEffect(() => {
+    if (!from || !to || !heatMetrics) return;
+    const hotMetrics = detail.metrics.filter(m => m.zScore > 0 && !m.isTraffic);
+    if (hotMetrics.length < 2) return;
+    let active = true;
+    setContributorsLoading(true);
+    async function run() {
+      const entityMap = new Map<string, string[]>();
+      await Promise.all(hotMetrics.map(async m => {
+        const fullMetric = heatMetrics!.find(hm => hm.label === m.label);
+        if (!fullMetric) return;
+        const entityField = metricEntityField(fullMetric.metricKey);
+        if (!entityField) return;
+        const dimension = fullMetric.dimensionConfig?.dimensions ?? entityField;
+        try {
+          const query = buildEntityBreakdownQuery(fullMetric.metricKey, entityField, from!, to!, 1, dimension, fullMetric);
+          const records = await execute(query);
+          for (const rec of records) {
+            if (typeof rec.displayName === "string" && rec.displayName) {
+              const existing = entityMap.get(rec.displayName);
+              if (existing) { if (!existing.includes(m.label)) existing.push(m.label); }
+              else entityMap.set(rec.displayName, [m.label]);
+            }
+          }
+        } catch { /* skip failed queries */ }
+      }));
+      return [...entityMap.entries()]
+        .filter(([, labels]) => labels.length >= 2)
+        .sort((a, b) => b[1].length - a[1].length)
+        .slice(0, 5)
+        .map(([name, labels]) => ({ name, labels }));
+    }
+    run()
+      .then(result => { if (active) setContributors(result); })
+      .catch(() => { if (active) setContributors([]); })
+      .finally(() => { if (active) setContributorsLoading(false); });
+    return () => { active = false; };
+  }, [detail, from, to, heatMetrics, execute]);
+
   // Compute analysis days based on timeframe
   const computedAnalysisDays = calculateDeepDiveAnalysisDays(from ?? "now()-2h", to ?? "now()");
   
@@ -333,6 +380,26 @@ function BucketDiagPanel({
           </div>
         );
       })()}
+      {/* Top contributors across metrics */}
+      {contributorsLoading && (
+        <div style={{ padding: "10px 16px", borderTop: "1px solid rgba(255,255,255,0.06)", fontSize: 11, color: "rgba(255,255,255,0.3)" }}>
+          Analyzing top contributors…
+        </div>
+      )}
+      {!contributorsLoading && contributors && contributors.length > 0 && (
+        <div style={{ padding: "10px 16px 14px", borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+          <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "rgba(255,255,255,0.3)", marginBottom: 7 }}>
+            Top Contributors (across metrics)
+          </div>
+          {contributors.map((c, i) => (
+            <div key={i} style={{ marginBottom: 5, fontSize: 11 }}>
+              <span style={{ color: "rgba(255,255,255,0.4)", marginRight: 6 }}>{i + 1}.</span>
+              <span style={{ color: "#C9D8F0", fontWeight: 600 }}>{c.name}</span>
+              <span style={{ color: "rgba(255,255,255,0.3)", marginLeft: 6 }}>{String.fromCharCode(8212)} {c.labels.length} metrics: {c.labels.join(", ")}</span>
+            </div>
+          ))}
+        </div>
+      )}
       </div>{/* end scrollable body */}
     </PopupWindow>,
     document.body
@@ -1314,7 +1381,7 @@ function SectionHeader({ title, description, expanded, controls, onToggle, summa
   );
 }
 
-export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills }: AssessmentPanelProps) {
+export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills, appName = "" }: AssessmentPanelProps) {
   const watchpointContext = useWatchpoints();
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -1330,6 +1397,8 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const sectionId = useId();
   const activityId = `${sectionId}-activity`;
   const timeframeId = `${sectionId}-timeframe`;
+  const watchpointsId = `${sectionId}-watchpoints`;
+  const [watchpointsOpen, setWatchpointsOpen] = useState(false);
   const deepDiveCandidates = useMemo(() => selectDeepDiveCandidates(assessment.bucketDetails, heatMetrics ?? [], deepDiveRiskZ), [assessment.bucketDetails, heatMetrics, deepDiveRiskZ]);
   const historyKey = investigationKey(watchpointContext?.persona ?? "", from, to, bucketMs, deepDiveRiskZ, deepDiveLookback, heatMetrics ?? []);
   const historicalEvidence = watchpointContext?.investigation?.key === historyKey ? watchpointContext.investigation.history : undefined;

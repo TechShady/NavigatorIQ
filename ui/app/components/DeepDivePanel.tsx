@@ -84,6 +84,8 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
   const [chosenDays, setChosenDays] = useState(30);
   const analysisDays = configurableAnalysis ? chosenDays : initialAnalysisDays;
   const execute = useDetailQuery();
+  const metricsRef = useRef(metrics);
+  useEffect(() => { metricsRef.current = metrics; });
   const watchpointContext = useWatchpoints();
   const recordInvestigation = watchpointContext?.recordInvestigation;
   const currentPersona = watchpointContext?.persona;
@@ -136,13 +138,13 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       const bucketStart = Math.floor(start / bucketMs) * bucketMs + candidate.bucketIndex * bucketMs;
       const bucketEnd = bucketStart + bucketMs;
       const resolved = target ?? (resolveTarget ? await resolveTarget(candidate, JSON.stringify(new Date(bucketStart).toISOString()), JSON.stringify(new Date(bucketEnd).toISOString()), endMs, bucketMs, execute) : undefined);
-      const history = await fetchDeepDiveSeries(metrics, resolved, endMs, bucketMs, analysisDays ?? 30, execute);
+      const history = await fetchDeepDiveSeries(metricsRef.current, resolved, endMs, bucketMs, analysisDays ?? 30, execute);
       const primary = history.series.findIndex(item => item.label === candidate.metric.label);
       if (primary < 0) throw new Error(`Could not load ${candidate.metric.label} history. ${history.errors.join(" ")}`);
       const currentIndex = Math.floor((bucketStart - history.startMs) / bucketMs);
       const analysis = analyzeDeepDive(history.series, primary, currentIndex, riskZ, lookback);
       if (!analysis.valid) throw new Error(`No valid ${candidate.metric.label} buckets were returned for the requested ${analysisDays ?? 30} days.`);
-      const context = await fetchDeepDiveContext(metrics, history.series, resolved, history.startMs, endMs, bucketMs, currentIndex, execute);
+      const context = await fetchDeepDiveContext(metricsRef.current, history.series, resolved, history.startMs, endMs, bucketMs, currentIndex, execute);
       return { ...history, analysis, context, endMs, currentIndex, target: resolved, candidate };
     }
     setLoading(true);
@@ -153,7 +155,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       if (active) setError(reason instanceof Error ? reason.message : String(reason));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, metrics, mode, execute]);
+  }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, mode, execute]);
 
   useEffect(() => {
     if (!patternsRequested) return;
@@ -166,7 +168,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       const selectedFromMs = resolveDqlTimeframeEnd(from, now);
       const selectedToMs = resolveDqlTimeframeEnd(to, now);
       const endMs = Math.floor(selectedToMs / bucketMs) * bucketMs;
-      const history = await fetchDeepDiveSeries(metrics, undefined, endMs, bucketMs, analysisDays ?? 30, execute);
+      const history = await fetchDeepDiveSeries(metricsRef.current, undefined, endMs, bucketMs, analysisDays ?? 30, execute);
       return { ...history, key: patternsKey, endMs, selectedFromMs, selectedToMs };
     }
     runPatterns()
@@ -178,7 +180,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       })
       .finally(() => { if (active) setPatternsLoading(false); });
     return () => { active = false; };
-  }, [patternsRequested, patternsKey, metrics, from, to, bucketMs, analysisDays, execute]);
+  }, [patternsRequested, patternsKey, from, to, bucketMs, analysisDays, execute]);
 
   const exportPdf = () => {
     const ready = mode === "patterns" ? currentPatterns && !patternsLoading : currentResult && !loading;
