@@ -214,7 +214,7 @@ function BucketDiagPanel({
             No per-metric breakdown available for this persona.
           </div>
         )}
-        {detail.metrics.map((m, i) => {
+        {[...detail.metrics].sort((a, b) => b.zScore - a.zScore).map((m, i) => {
           const barColor = metricColor(m.label, m.value, m.zScore, m.isTraffic);
           const metric = heatMetrics?.find((hm) => hm.label === m.label);
           const dqlDrilldown = metric && (metric.type === "dql" || metric.dqlQuery?.trim())
