@@ -549,6 +549,7 @@ function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, ent
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8, overflowY: "auto", paddingRight: 4, ...(dSizeH > 0 ? { flex: 1 } : { maxHeight: "50vh" }) }}>
         {selectedRangeSegments}
+        <DynatraceIntelligenceSection prompt={intelligencePrompt} contextData={intelligenceContext} />
         {diagnoseScenarios.map(s => (
           <div key={s.id} style={{ padding: "10px 12px", background: "rgba(255,255,255,0.04)", borderRadius: 8, borderLeft: `3px solid ${diagSc[s.status]}` }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
@@ -560,7 +561,6 @@ function EntityDiagnoseOverlay({ label, personaLabel, metricLabel, entityId, ent
             <div style={{ fontSize: 11, color: "rgba(255,255,255,0.42)", lineHeight: 1.5 }}>{"→"} {s.rec}</div>
           </div>
         ))}
-        <DynatraceIntelligenceSection prompt={intelligencePrompt} contextData={intelligenceContext} />
       </div>
       <div style={{ marginTop: 12, padding: "10px 14px", background: `${color}10`, borderLeft: `3px solid ${color}`, borderRadius: 6 }}>
         <div style={{ fontSize: 10, fontWeight: 700, color, textTransform: "uppercase" as const, letterSpacing: "0.5px", marginBottom: 4 }}>Recommended Next Step</div>
