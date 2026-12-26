@@ -268,9 +268,39 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
           <button type="button" aria-pressed={mode === "patterns"} onClick={() => { setPatternsRequested(true); setMode("patterns"); }} style={{ background: mode === "patterns" ? "#315795" : "#232b42", border: 0, borderRadius: 5, color: "#fff", padding: "5px 8px", cursor: "pointer", fontSize: "inherit" }}>All-Bucket Patterns</button>
         </div>}
         <div ref={reportRef} style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 10, minHeight: 0, fontSize: 24 }}>
-          {(mode === "spike" ? loading : patternsLoading || (!currentPatterns && !patternsError)) && <div role="status" style={{ textAlign: "center", padding: 24 }}>
-            <span style={{ display: "inline-block", animation: "deep-dive-spin 1s linear infinite", fontSize: 48 }}>◌</span>
-            <style>{`@keyframes deep-dive-spin { to { transform: rotate(360deg); } }`}</style>
+          {(mode === "spike" ? loading : patternsLoading || (!currentPatterns && !patternsError)) && <div role="status" style={{ textAlign: "center", padding: "32px 24px" }}>
+            <svg width={96} height={96} viewBox="0 0 96 96" style={{ display: "block", margin: "0 auto 20px" }}>
+              {/* Concentric rings */}
+              <circle cx={48} cy={48} r={44} fill="rgba(69,137,255,0.03)" stroke="rgba(69,137,255,0.2)" strokeWidth={0.75} strokeDasharray="4,3" />
+              <circle cx={48} cy={48} r={30} fill="none" stroke="rgba(69,137,255,0.14)" strokeWidth={0.75} strokeDasharray="3,2" />
+              <circle cx={48} cy={48} r={15} fill="none" stroke="rgba(69,137,255,0.1)" strokeWidth={0.75} />
+              {/* Crosshairs */}
+              <line x1={4} y1={48} x2={92} y2={48} stroke="rgba(69,137,255,0.08)" strokeWidth={0.75} />
+              <line x1={48} y1={4} x2={48} y2={92} stroke="rgba(69,137,255,0.08)" strokeWidth={0.75} />
+              {/* Rotating sweep arm */}
+              <g style={{ transformOrigin: "48px 48px", animation: "dd-radar 2.4s linear infinite" }}>
+                {/* 120° trailing glow (faint outer) */}
+                <path d="M48,48 L48,4 A44,44 0 0,0 10,70 Z" fill="rgba(69,137,255,0.045)" />
+                {/* 90° trailing fill (brighter inner) */}
+                <path d="M48,48 L48,4 A44,44 0 0,0 4,48 Z" fill="rgba(69,137,255,0.09)" />
+                {/* Leading edge line */}
+                <line x1={48} y1={48} x2={48} y2={4} stroke="#4589FF" strokeWidth={2} opacity={0.9} />
+                {/* Pink tip */}
+                <circle cx={48} cy={4} r={3.5} fill="#FF3D9A" />
+              </g>
+              {/* Pulsing blips — simulating detected data points */}
+              <circle cx={65} cy={20} r={3} fill="#FF3D9A" style={{ animation: "dd-blip 1.6s ease-in-out 0.2s infinite" }} />
+              <circle cx={30} cy={60} r={2.5} fill="#4589FF" style={{ animation: "dd-blip 2s ease-in-out 0.75s infinite" }} />
+              <circle cx={74} cy={56} r={3} fill="#FFF04D" style={{ animation: "dd-blip 1.8s ease-in-out 1.3s infinite" }} />
+              <circle cx={24} cy={30} r={2} fill="#4589FF" style={{ animation: "dd-blip 2.3s ease-in-out 0.5s infinite" }} />
+              <circle cx={58} cy={76} r={2} fill="#FF3D9A" style={{ animation: "dd-blip 1.9s ease-in-out 1.0s infinite" }} />
+              {/* Center dot */}
+              <circle cx={48} cy={48} r={3} fill="#4589FF" opacity={0.65} />
+              <style>{`
+                @keyframes dd-radar { to { transform: rotate(360deg); } }
+                @keyframes dd-blip { 0%, 100% { opacity: 0.05; } 50% { opacity: 0.9; } }
+              `}</style>
+            </svg>
             <div>Analyzing {analysisDays ?? 30} days at {bucketMs / 60000}-minute resolution (parallelized queries). This may take a while.</div>
           </div>}
           {mode === "patterns" && patternsError && <div role="alert" style={{ color: "#F87171", ...card }}>All-Bucket Patterns failed: {patternsError}{patternsRetry && <button type="button" onClick={() => { setPatternsError(null); setPatternsRetry(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 20, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
