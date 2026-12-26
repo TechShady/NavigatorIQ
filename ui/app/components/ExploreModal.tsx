@@ -10,6 +10,7 @@ import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, res
 import { executeDetailQuery, usesMobileSessionRows } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
+import { formatQueryError } from "./HistoryChunkRetry";
 import { ForecastModal } from "./ForecastModal";
 import { KpiHeatmapPanel } from "./KpiHeatmapPanel";
 import { DimensionModal } from "./DimensionModal";
@@ -588,7 +589,7 @@ function EntityDiagnoseSegments({ fetchGeo, fetchBrowser, first, second }: {
     let active = true;
     Promise.all([fetchGeo("P50", 30), fetchBrowser("P50", 30)])
       .then(data => { if (active) setResult(data); })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
+      .catch(reason => { if (active) setError(formatQueryError(reason)); });
     return () => { active = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const leading = (slices: DimSlice[]) => {
@@ -1681,7 +1682,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
         }));
         if (active) setSections(loaded);
     }
-    loadRows(cfg).catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : String(e)); });
+    loadRows(cfg).catch((e: unknown) => { if (active) setError(formatQueryError(e)); });
     return () => { active = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metricKey, metricLabel, activeRange.from, activeRange.to, dimensionConfig?.dimensions, selectedMetric?.aggregation, selectedMetric?.type, selectedMetric?.denominatorKey, selectedMetric?.displayUnit, selectedMetric?.appScope, execute]);

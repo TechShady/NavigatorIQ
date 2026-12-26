@@ -4,6 +4,7 @@ import { analyzePairLeading } from "../deepDiveAnalysis";
 import { analyzeDominant, scanDimensions } from "./DimensionScanData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import type { DimensionGroup, DimensionScanResult } from "./DimensionScanData";
+import { formatQueryError } from "./HistoryChunkRetry";
 
 interface Props {
   metrics: HeatMetricConfig[];
@@ -75,7 +76,7 @@ export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, ris
     }, execute).then(data => {
       if (active) setResult({ key, data });
     }).catch(reason => {
-      if (active) setError({ key, text: reason instanceof Error ? reason.message : String(reason) });
+      if (active) setError({ key, text: formatQueryError(reason) });
     }).finally(() => {
       if (active) setStatus(null);
     });

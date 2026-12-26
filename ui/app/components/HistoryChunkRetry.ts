@@ -11,6 +11,20 @@ export function isScanLimitNotification(notification: { notificationType?: strin
     || /\b(?:execution|query) was stopped after\b.{0,100}\b(?:data (?:were|was) )?scanned\b/i.test(notification.message ?? "");
 }
 
+export function isScanLimitError(error: unknown): boolean {
+  if (error instanceof HistoryScanLimitError) return true;
+  if (!(error instanceof Error)) return false;
+  return /\bscan.?limit\b/i.test(error.message) || /SCAN_LIMIT/i.test(error.message)
+    || /\b(?:execution|query) was stopped after\b.{0,200}\bscanned\b/i.test(error.message);
+}
+
+export function formatQueryError(error: unknown): string {
+  if (isScanLimitError(error)) {
+    return "The query hit the Dynatrace scan limit. To remove the limit, set scanLimitGBytes: -1 in your DQL fetch command. Note: this may increase query costs and durations.";
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export async function fetchAdaptiveHistoryChunk<T>(
   chunk: { startMs: number; endMs: number },
   bucketMs: number,

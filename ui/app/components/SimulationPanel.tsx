@@ -5,6 +5,7 @@ import { automaticTraffic, fetchSimulationHistory } from "./SimulationData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import type { SimulationContext, SimulationHistory } from "./SimulationData";
 import { PopupCloseButton, PopupWindow } from "./PopupWindow";
+import { formatQueryError } from "./HistoryChunkRetry";
 
 const card: React.CSSProperties = { background: "rgba(255,255,255,0.045)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 9, padding: 14 };
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -37,7 +38,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
       setHistory(null);
       setError("");
       fetchSimulationHistory(context, historyDays, undefined, () => requests.current === requestId, execute).then(data => { if (requests.current === requestId) setHistory(data); })
-        .catch(reason => { if (requests.current === requestId) setError(reason instanceof Error ? reason.message : String(reason)); })
+        .catch(reason => { if (requests.current === requestId) setError(formatQueryError(reason)); })
         .finally(() => { if (requests.current === requestId) setLoading(false); });
     }
     return () => { requests.current++; };

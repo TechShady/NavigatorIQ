@@ -7,6 +7,7 @@ import { linearForecast } from "./ForecastModal";
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import { getDqlDimensions, getDqlHistory, usesMobileSessionRows } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
+import { formatQueryError } from "./HistoryChunkRetry";
 import type { DqlDrillContext } from "./DqlDrillData";
 import { summarizeDrillHistory } from "../drillHistory";
 import { estimateObservedConversionValue, formatObservedConversionValue } from "../conversionValue";
@@ -167,7 +168,7 @@ function DrillSegments({ context }: { context: DqlDrillContext }) {
   useEffect(() => {
     let active = true;
     getDqlDimensions(context, execute).then(records => { if (active) setResult(records); })
-      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); });
+      .catch((err: unknown) => { if (active) setError(formatQueryError(err)); });
     return () => { active = false; };
   }, [context, execute]);
   function segment(dimension: "country" | "os") {
@@ -199,7 +200,7 @@ function DetailedHistory({ type, context, personaLabel, days }: { type: MobileSe
     setHistory(null);
     setError(null);
     getDqlHistory(context, days, 60, execute).then(result => { if (active) setHistory(result); })
-      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); });
+      .catch((err: unknown) => { if (active) setError(formatQueryError(err)); });
     return () => { active = false; };
   }, [context, execute, days]);
   if (error) return <div role="alert">{error}</div>;

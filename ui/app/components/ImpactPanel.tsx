@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { estimateObservedConversionValue, estimateCohortLostRevenue, formatConversionValueEstimate } from "../conversionValue";
 import { getImpactAovMetric, fetchImpactData } from "./ImpactData";
 import { useDetailQuery } from "./SegmentQueryContext";
+import { formatQueryError } from "./HistoryChunkRetry";
 import type { ImpactData, ImpactEvidence, ImpactTarget, ImpactTopology } from "./ImpactData";
 import { buildImpactGraphModel } from "../impactGraph";
 import type { ImpactGraphModel } from "../impactGraph";
@@ -266,7 +267,7 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
     setError(null);
     setLoading(true);
     fetchImpactData({ ...contextRef.current, databaseServiceId }, maxHops, execute).then(result => { if (active) setData(result); })
-      .catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); })
+      .catch(reason => { if (active) setError(formatQueryError(reason)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [contextKey, maxHops, databaseServiceId, execute]);

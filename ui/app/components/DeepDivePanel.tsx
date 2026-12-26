@@ -13,6 +13,7 @@ import { IndicatorChart, PairChart, SpikeTimeline } from "./DeepDiveCharts";
 import { recurrenceInterval, validateWatchpoint } from "../deepDiveEvidence";
 import { countExposure, overlappingProblems } from "../deepDiveContext";
 import { AllBucketPatternsReport } from "./AllBucketPatternsReport";
+import { formatQueryError } from "./HistoryChunkRetry";
 import { DimensionScanPanel } from "./DimensionScanPanel";
 import { SaveWatchpointButton } from "./SaveWatchpointButton";
 import { useWatchpoints } from "./WatchpointContext";
@@ -152,7 +153,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
     setResult(null);
     setError(null);
     run().then(value => { if (active) setResult(value); }).catch(reason => {
-      if (active) setError(reason instanceof Error ? reason.message : String(reason));
+      if (active) setError(formatQueryError(reason));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, mode, execute]);
@@ -176,7 +177,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
         if (active) setPatternsResult(result);
       })
       .catch(reason => {
-        if (active) setPatternsError(reason instanceof Error ? reason.message : String(reason));
+        if (active) setPatternsError(formatQueryError(reason));
       })
       .finally(() => { if (active) setPatternsLoading(false); });
     return () => { active = false; };

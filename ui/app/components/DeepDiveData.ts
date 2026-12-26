@@ -6,7 +6,7 @@ import { parseDeepDiveChunk } from "../deepDiveAnalysis";
 import type { DeepDiveSeries } from "../deepDiveAnalysis";
 import { isCountMetric, parseRelatedEntities, parseRetainedProblems, problemOverlapQuery, supportsProblemIdentity, topologyQuery } from "../deepDiveContext";
 import type { ContextEvidence, DeepDiveTarget, RelatedEntity, RetainedProblem } from "../deepDiveContext";
-import { fetchAdaptiveHistoryChunk } from "./HistoryChunkRetry";
+import { fetchAdaptiveHistoryChunk, formatQueryError } from "./HistoryChunkRetry";
 export type { DeepDiveTarget } from "../deepDiveContext";
 
 export function metricEntityField(key: string, legacyField?: string): string | undefined {
@@ -105,7 +105,7 @@ export async function fetchDeepDiveSeriesRange(
         } satisfies DeepDiveSeries,
       };
     } catch (error) {
-      return { error: `${metric.label}: ${error instanceof Error ? error.message : String(error)}` };
+      return { error: `${metric.label}: ${formatQueryError(error)}` };
     }
   }));
   return {
@@ -128,7 +128,7 @@ async function optionalEvidence<T>(load: () => Promise<T>): Promise<ContextEvide
   try {
     return { status: "available", data: await load() };
   } catch (error) {
-    return { status: "error", reason: error instanceof Error ? error.message : String(error) };
+    return { status: "error", reason: formatQueryError(error) };
   }
 }
 

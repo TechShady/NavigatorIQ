@@ -3,6 +3,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
 import { AnalysisWindowControl } from "./AnalysisWindowControl";
+import { formatQueryError } from "./HistoryChunkRetry";
 
 // ─── Types & Constants ────────────────────────────────────────────────────────
 
@@ -274,7 +275,7 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
           setStartMs(result.startMs);
         } else setError("No history returned.");
       })
-      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); })
+      .catch((err: unknown) => { if (active) setError(formatQueryError(err)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [days]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -3,6 +3,7 @@ import { aggregateImpactHopTraffic, eligibleP95Latency, getImpactHopDepths, rank
 import type { HopSummary } from "../impactHopAnalysis";
 import { fetchImpactHopTrends } from "./ImpactData";
 import { useDetailQuery } from "./SegmentQueryContext";
+import { formatQueryError } from "./HistoryChunkRetry";
 import type { ImpactTarget, ImpactTopology, ImpactHopTrends } from "./ImpactData";
 import type { ImpactGraphModel } from "../impactGraph";
 import type { ServiceCallEvidence, ServiceTrafficEvidence } from "../impactAnalysis";
@@ -357,7 +358,7 @@ export function ImpactHopAnalysis({ context, topology, graph, serviceCalls, serv
     setTrendLoading(true);
     fetchImpactHopTrends(context.from, context.to, serviceIds, execute)
       .then(result => { if (active) setTrends(result); })
-      .catch(reason => { if (active) setTrendError(reason instanceof Error ? reason.message : String(reason)); })
+      .catch(reason => { if (active) setTrendError(formatQueryError(reason)); })
       .finally(() => { if (active) setTrendLoading(false); });
     return () => { active = false; };
   }, [context.from, context.to, serviceIds, execute]);

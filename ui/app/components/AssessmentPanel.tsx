@@ -8,7 +8,7 @@ import { HotnessAssistButton, HotnessAssistPanel } from "./HotnessAssist";
 import { HotnessForecastPanel } from "./HotnessForecastPanel";
 import { HotnessCalendarPanel } from "./HotnessCalendarPanel";
 import { ConversionExploreModal, DqlExploreModal, ExploreModal, resolveDeepDiveTarget } from "./ExploreModal";
-import { buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery } from "../queries";
+import { buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, resolveDqlTimeframeEnd } from "../queries";
 import { metricEntityField } from "./DeepDiveData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import { selectDeepDiveCandidates } from "../deepDiveAnalysis";
@@ -1206,9 +1206,9 @@ function analyzeDeploymentImpact(deploymentBuckets: boolean[], heatScores: numbe
   return { totalDeployments, deploymentEvents: events, positiveImpact: positive, negativeImpact: negative, overallTrend };
 }
 
-function AssessmentBucketRow({ title, status, tone, before, current, after, available, onSelect, primaryDriver }: {
+function AssessmentBucketRow({ title, status, tone, before, current, after, available, onSelect, onOpenProblems, primaryDriver }: {
   title: string; status: string; tone: "red" | "green" | "neutral"; before: number | null; current: number | null; after: number | null;
-  available: boolean; onSelect: () => void; primaryDriver?: { label: string; zScore: number };
+  available: boolean; onSelect: () => void; onOpenProblems?: () => void; primaryDriver?: { label: string; zScore: number };
 }) {
   const colors = {
     red: { background: "#782335", border: "#FF667A", badge: "#FFCAD1" },
@@ -1217,10 +1217,12 @@ function AssessmentBucketRow({ title, status, tone, before, current, after, avai
   }[tone];
   const score = (value: number | null) => value === null ? "N/A" : `Z=${value.toFixed(2)}`;
   const delta = before === null || after === null ? null : after - before;
+  // When onOpenProblems is provided (problem rows), never disable — the inner span handles its own click
+  const isDisabled = onOpenProblems ? false : !available;
   return (
-    <button type="button" disabled={!available} onClick={onSelect}
-      title={available ? "Open this bucket in Bucket Diagnosis" : "Bucket Diagnosis is unavailable because the bucket is incomplete, missing, or timelines differ"}
-      style={{ width: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 24px", padding: "14px 18px", background: colors.background, borderRadius: 8, marginBottom: 8, border: `1px solid ${colors.border}`, borderLeft: `5px solid ${colors.border}`, color: "#fff", textAlign: "left", cursor: available ? "pointer" : "not-allowed" }}>
+    <button type="button" disabled={isDisabled} onClick={available ? onSelect : undefined}
+      title={available ? "Open this bucket in Why Is This Hot" : "Why Is This Hot is unavailable because the bucket is incomplete, missing, or timelines differ"}
+      style={{ width: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 24px", padding: "14px 18px", background: colors.background, borderRadius: 8, marginBottom: 8, border: `1px solid ${colors.border}`, borderLeft: `5px solid ${colors.border}`, color: "#fff", textAlign: "left", cursor: available ? "pointer" : "default" }}>
       <span style={{ flex: "1 1 235px", minWidth: 0 }}>
         <span style={{ display: "block", fontSize: 15, fontWeight: 700 }}>{title}</span>
         {primaryDriver && (
@@ -1236,7 +1238,14 @@ function AssessmentBucketRow({ title, status, tone, before, current, after, avai
         <span>Change <strong>{delta === null ? "N/A" : `${delta > 0 ? "+" : ""}${delta.toFixed(2)} Z`}</strong></span>
       </span>
       <span style={{ flexShrink: 0, color: colors.badge, fontSize: 14, fontWeight: 800 }}>{status}</span>
-      <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#fff" }}>{available ? "Open bucket →" : "Bucket unavailable"}</span>
+      {onOpenProblems ? (
+        <span
+          onClick={(e) => { e.stopPropagation(); onOpenProblems(); }}
+          style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#a9ceff", cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted" }}
+        >Open problems →</span>
+      ) : (
+        <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#fff" }}>{available ? "Open bucket →" : "Bucket unavailable"}</span>
+      )}
     </button>
   );
 }
@@ -1331,7 +1340,7 @@ function DeploymentAssessment({ deploymentBuckets, heatScores, bucketLabel, buck
   );
 }
 
-function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onSelectBucket }: { counts: number[]; heatScores: number[]; bucketLabel: string; bucketDetails: HeatBucketDetail[]; onSelectBucket: (index: number) => void }) {
+function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onSelectBucket, from, bucketMs }: { counts: number[]; heatScores: number[]; bucketLabel: string; bucketDetails: HeatBucketDetail[]; onSelectBucket: (index: number) => void; from: string; bucketMs: number }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const events = useMemo(() => analyzeProblemBuckets(counts, heatScores), [counts, heatScores]);
@@ -1369,6 +1378,7 @@ function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onS
             <strong style={{ color: "#fff" }}>Observation</strong>
             <div>Heat is compared in the buckets immediately before and after each problem-opening bucket. Summary counts are buckets, not individual problems. Higher heat means a higher activity Z-score, not necessarily worse health.</div>
             <div>These are timeframe-wide associations, not proof that a problem caused a heat change. Comparisons assume the problem and heat timelines align; equal lengths alone do not guarantee this. Missing neighboring heat scores or differing timeline lengths make a comparison unavailable.</div>
+            <div style={{ marginTop: 6, color: "rgba(255,255,255,0.55)" }}>Click anywhere on a bucket row to launch Why Is This Hot for that bucket. Use the <strong style={{ color: "#a9ceff" }}>Open problems →</strong> link to open the Dynatrace Problems app filtered to that bucket&apos;s timeframe.</div>
           </div>
           <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.3)", marginBottom: 10 }}>Problem-opening buckets</div>
           {events.map((event) => {
@@ -1378,11 +1388,21 @@ function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onS
             const primaryDriver = event.change === "higher" && detail
               ? detail.metrics.filter((m) => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore)[0]
               : undefined;
+            const openProblems = () => {
+              try {
+                const fromMs = resolveDqlTimeframeEnd(from);
+                const bucketStart = fromMs + event.index * bucketMs;
+                const bucketEnd = fromMs + (event.index + 1) * bucketMs;
+                const url = `${getEnvironmentUrl()}/ui/apps/dynatrace.davis.problems/?from=${bucketStart}&to=${bucketEnd}`;
+                window.open(url, "_blank", "noopener,noreferrer");
+              } catch { window.open(`${getEnvironmentUrl()}/ui/apps/dynatrace.davis.problems/`, "_blank", "noopener,noreferrer"); }
+            };
             return (
               <AssessmentBucketRow key={event.index} title={`Bucket ${event.index + 1} · ${event.count} problem${event.count === 1 ? "" : "s"} opened`}
                 status={label.text} tone={label.tone} before={event.beforeScore}
                 current={counts.length === heatScores.length + 1 && Number.isFinite(heatScores[event.index]) ? heatScores[event.index] : null} after={event.afterScore}
                 available={available} onSelect={() => onSelectBucket(event.index)}
+                onOpenProblems={openProblems}
                 primaryDriver={primaryDriver ? { label: primaryDriver.label, zScore: primaryDriver.zScore } : undefined} />
             );
           })}
@@ -1624,7 +1644,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
       )}
 
       {davisProblemCounts && davisProblemCounts.some((count) => count > 0) && (
-        <ProblemAssessment counts={davisProblemCounts} heatScores={assessment.heatScores} bucketLabel={assessment.bucketLabel} bucketDetails={assessment.bucketDetails} onSelectBucket={handleSelectBucket} />
+        <ProblemAssessment counts={davisProblemCounts} heatScores={assessment.heatScores} bucketLabel={assessment.bucketLabel} bucketDetails={assessment.bucketDetails} onSelectBucket={handleSelectBucket} from={from} bucketMs={bucketMs} />
       )}
 
       {/* Saved Watchpoints */}

@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
 import { formatObservedConversionValue } from "../conversionValue";
 import { AnalysisWindowControl } from "./AnalysisWindowControl";
+import { formatQueryError } from "./HistoryChunkRetry";
 
 export interface DimSlice { name: string; value: number; avg?: number; unit?: string; numerator?: number; denominator?: number; estimatedValue?: number; estimatedValueCurrency?: string; }
 
@@ -235,7 +236,7 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
         setGeoData(geo.length || strictData ? geo : DEFAULT_GEO);
         setBrowserData(browser.length || strictData ? browser : DEFAULT_BROWSER);
       })
-      .catch((err: unknown) => { if (active) { if (strictData) setError(err instanceof Error ? err.message : String(err)); else { setGeoData(DEFAULT_GEO); setBrowserData(DEFAULT_BROWSER); } } })
+      .catch((err: unknown) => { if (active) { if (strictData) setError(formatQueryError(err)); else { setGeoData(DEFAULT_GEO); setBrowserData(DEFAULT_BROWSER); } } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [selectedPct, strictData, days]);
