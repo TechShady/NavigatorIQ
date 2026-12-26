@@ -4,7 +4,8 @@ import { analyzePairLeading } from "../deepDiveAnalysis";
 import { analyzeDominant, scanDimensions } from "./DimensionScanData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import type { DimensionGroup, DimensionScanResult } from "./DimensionScanData";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { withNoScanLimit } from "./DqlDrillData";
 
 interface Props {
   metrics: HeatMetricConfig[];
@@ -60,6 +61,8 @@ function DetailedFinding({ group, riskZ, lookback, bucketMs }: { group: Dimensio
 
 export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, riskZ, lookback }: Props) {
   const execute = useDetailQuery();
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [scanLimitHit, setScanLimitHit] = useState(false);
   const key = JSON.stringify([metrics, endMs, bucketMs, analysisDays, riskZ, lookback]);
   const [request, setRequest] = useState<{ key: string; id: number } | null>(null);
   const [result, setResult] = useState<{ key: string; data: DimensionScanResult } | null>(null);
@@ -70,18 +73,23 @@ export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, ris
     let active = true;
     setResult(null);
     setError(null);
+    setScanLimitHit(false);
     setStatus({ key, text: "Starting dimension scan…" });
+    const executor = noScanLimit ? withNoScanLimit(execute) : execute;
     scanDimensions(metrics, endMs, bucketMs, analysisDays, riskZ, lookback, () => active, text => {
       if (active) setStatus({ key, text });
-    }, execute).then(data => {
+    }, executor).then(data => {
       if (active) setResult({ key, data });
     }).catch(reason => {
-      if (active) setError({ key, text: formatQueryError(reason) });
+      if (active) {
+        setError({ key, text: formatQueryError(reason) });
+        if (isScanLimitError(reason) && !noScanLimit) setScanLimitHit(true);
+      }
     }).finally(() => {
       if (active) setStatus(null);
     });
     return () => { active = false; };
-  }, [request, key, execute]);
+  }, [request, key, execute, noScanLimit]);
   const running = status?.key === key;
   const data = result?.key === key ? result.data : null;
   return <div style={card}>
@@ -91,7 +99,7 @@ export function DimensionScanPanel({ metrics, endMs, bucketMs, analysisDays, ris
       {data ? "Run dimension scan again" : "Run dimension scan"}
     </button>
     {running && <><div role="status">{status?.text}</div><button type="button" style={{ fontSize: "inherit" }} onClick={() => { setRequest(null); setStatus(null); }}>Cancel scan</button></>}
-    {error?.key === key && <div role="alert">Dimension scan failed: {error.text}</div>}
+    {error?.key === key && <div role="alert">Dimension scan failed: {error.text}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); setRequest({ key, id: Date.now() }); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: "inherit", background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
     {data && <>
       <div>History: {new Date(data.startMs).toLocaleString()} – {new Date(data.endMs).toLocaleString()}. Candidate selection uses the highest whole-window aggregate (lowest for inverted metrics), not recurrence; rare recurring rows may be missed. Frontend discovery excludes non-positive aggregate values. Configured row queries may impose their own filters or limits.</div>
       <div>Each row is scored against its own mean and standard deviation; missing buckets split episodes and are excluded from denominators. Affected-event counts exclude events without a measurable metric sample; unclassified dimension values remain in the denominator. Results describe associations, not causes or prediction guarantees. Country and browser shares are independent, not intersections.</div>

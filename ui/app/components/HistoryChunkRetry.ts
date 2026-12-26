@@ -19,9 +19,7 @@ export function isScanLimitError(error: unknown): boolean {
 }
 
 export function formatQueryError(error: unknown): string {
-  if (isScanLimitError(error)) {
-    return "The query hit the Dynatrace scan limit. To remove the limit, set scanLimitGBytes: -1 in your DQL fetch command. Note: this may increase query costs and durations.";
-  }
+  if (isScanLimitError(error)) return "The query hit the Dynatrace scan limit.";
   return error instanceof Error ? error.message : String(error);
 }
 

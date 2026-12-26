@@ -3,7 +3,8 @@ import { aggregateImpactHopTraffic, eligibleP95Latency, getImpactHopDepths, rank
 import type { HopSummary } from "../impactHopAnalysis";
 import { fetchImpactHopTrends } from "./ImpactData";
 import { useDetailQuery } from "./SegmentQueryContext";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { withNoScanLimit } from "./DqlDrillData";
 import type { ImpactTarget, ImpactTopology, ImpactHopTrends } from "./ImpactData";
 import type { ImpactGraphModel } from "../impactGraph";
 import type { ServiceCallEvidence, ServiceTrafficEvidence } from "../impactAnalysis";
@@ -271,7 +272,7 @@ function HopTrendCharts({ rootId, topology, graph, trends, loading, error }: {
     <div style={panelStyle}>
       <PanelTitle detail="Service metrics are grouped by shortest hop. Request totals sum service-level requests and may count a request again at another service.">Per-hop trends</PanelTitle>
       {loading && <div role="status">Loading request and trace trend series…</div>}
-      {error && <div role="alert" style={{ color: "#FCA5A5" }}>Trend query failed: {error}</div>}
+      {error && <div role="alert" style={{ color: "#FCA5A5" }}>Trend query failed: {error}{scanLimitHit && <button type="button" onClick={() => { setTrendError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
       {!loading && !error && !trends && <div>No representative service entities are available for trend queries.</div>}
       {!loading && trends?.traffic.status === "error" && <div role="alert" style={{ color: "#FCA5A5" }}>{trends.traffic.reason}</div>}
       {!loading && trends?.traffic.status === "unavailable" && <div>{trends.traffic.reason}</div>}
@@ -338,6 +339,8 @@ export function ImpactHopAnalysis({ context, topology, graph, serviceCalls, serv
   serviceTraffic: ServiceTrafficEvidence[];
 }) {
   const execute = useDetailQuery();
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [scanLimitHit, setScanLimitHit] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [trends, setTrends] = useState<ImpactHopTrends | null>(null);
   const [trendLoading, setTrendLoading] = useState(false);
@@ -351,17 +354,24 @@ export function ImpactHopAnalysis({ context, topology, graph, serviceCalls, serv
     let active = true;
     setTrends(null);
     setTrendError(null);
+    setScanLimitHit(false);
     if (!serviceIds.length) {
       setTrendLoading(false);
       return () => { active = false; };
     }
     setTrendLoading(true);
-    fetchImpactHopTrends(context.from, context.to, serviceIds, execute)
+    const executor = noScanLimit ? withNoScanLimit(execute) : execute;
+    fetchImpactHopTrends(context.from, context.to, serviceIds, executor)
       .then(result => { if (active) setTrends(result); })
-      .catch(reason => { if (active) setTrendError(formatQueryError(reason)); })
+      .catch(reason => {
+        if (active) {
+          setTrendError(formatQueryError(reason));
+          if (isScanLimitError(reason) && !noScanLimit) setScanLimitHit(true);
+        }
+      })
       .finally(() => { if (active) setTrendLoading(false); });
     return () => { active = false; };
-  }, [context.from, context.to, serviceIds, execute]);
+  }, [context.from, context.to, serviceIds, execute, noScanLimit]);
 
   return <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
     <div style={{ padding: "7px 10px", borderRadius: 7, background: "linear-gradient(90deg, rgba(139,92,246,0.18), rgba(59,130,246,0.08))", color: "#DCE7FA", fontSize: 11 }}>

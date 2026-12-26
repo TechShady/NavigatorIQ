@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { estimateObservedConversionValue, estimateCohortLostRevenue, formatConversionValueEstimate } from "../conversionValue";
 import { getImpactAovMetric, fetchImpactData } from "./ImpactData";
 import { useDetailQuery } from "./SegmentQueryContext";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { withNoScanLimit } from "./DqlDrillData";
 import type { ImpactData, ImpactEvidence, ImpactTarget, ImpactTopology } from "./ImpactData";
 import { buildImpactGraphModel } from "../impactGraph";
 import type { ImpactGraphModel } from "../impactGraph";
@@ -243,6 +244,8 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
   const [days, setDays] = useState(30);
   const context = useMemo(() => ({ ...selectedContext, ...analysisWindow(selectedContext.to, days) }), [selectedContext, days]);
   const execute = useDetailQuery();
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [scanLimitHit, setScanLimitHit] = useState(false);
   const [data, setData] = useState<ImpactData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -265,12 +268,19 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
     let active = true;
     setData(null);
     setError(null);
+    setScanLimitHit(false);
     setLoading(true);
-    fetchImpactData({ ...contextRef.current, databaseServiceId }, maxHops, execute).then(result => { if (active) setData(result); })
-      .catch(reason => { if (active) setError(formatQueryError(reason)); })
+    const executor = noScanLimit ? withNoScanLimit(execute) : execute;
+    fetchImpactData({ ...contextRef.current, databaseServiceId }, maxHops, executor).then(result => { if (active) setData(result); })
+      .catch(reason => {
+        if (active) {
+          setError(formatQueryError(reason));
+          if (isScanLimitError(reason) && !noScanLimit) setScanLimitHit(true);
+        }
+      })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [contextKey, maxHops, databaseServiceId, execute]);
+  }, [contextKey, maxHops, databaseServiceId, execute, noScanLimit]);
   const graph = useMemo(() => {
     const rootId = data?.entityId ?? context.entityId;
     if (!rootId || data?.topology.status !== "available") return null;
@@ -344,7 +354,7 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
           </Card>
 
           {loading && <div role="status">Loading impact evidence…</div>}
-          {error && <div role="alert" style={{ color: "#FCA5A5" }}>Impact analysis failed: {error}</div>}
+          {error && <div role="alert" style={{ color: "#FCA5A5" }}>Impact analysis failed: {error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 12, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
           {data && <>
             {context.conversionCounts && <CohortCard target={context} data={data} aovMetric={aovMetric} />}
             {!context.conversionCounts && isFrontendErrorMetric(context) && (

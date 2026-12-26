@@ -13,7 +13,8 @@ import { IndicatorChart, PairChart, SpikeTimeline } from "./DeepDiveCharts";
 import { recurrenceInterval, validateWatchpoint } from "../deepDiveEvidence";
 import { countExposure, overlappingProblems } from "../deepDiveContext";
 import { AllBucketPatternsReport } from "./AllBucketPatternsReport";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { withNoScanLimit } from "./DqlDrillData";
 import { DimensionScanPanel } from "./DimensionScanPanel";
 import { SaveWatchpointButton } from "./SaveWatchpointButton";
 import { useWatchpoints } from "./WatchpointContext";
@@ -101,6 +102,9 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
   const [patternsError, setPatternsError] = useState<string | null>(null);
   const patternsKey = JSON.stringify([metrics, from, to, bucketMs, analysisDays]);
   const currentPatterns = patternsResult?.key === patternsKey ? patternsResult : null;
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [spikeRetry, setSpikeRetry] = useState(false);
+  const [patternsRetry, setPatternsRetry] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -131,6 +135,7 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
   useEffect(() => {
     if (mode !== "spike") return;
     let active = true;
+    const executor = noScanLimit ? withNoScanLimit(execute) : execute;
     async function run() {
       if (!candidate) throw new Error("No elevated spike with a configured metric is available.");
       const now = Date.now();
@@ -138,25 +143,29 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
       const endMs = Math.floor(resolveDqlTimeframeEnd(to, now) / bucketMs) * bucketMs;
       const bucketStart = Math.floor(start / bucketMs) * bucketMs + candidate.bucketIndex * bucketMs;
       const bucketEnd = bucketStart + bucketMs;
-      const resolved = target ?? (resolveTarget ? await resolveTarget(candidate, JSON.stringify(new Date(bucketStart).toISOString()), JSON.stringify(new Date(bucketEnd).toISOString()), endMs, bucketMs, execute) : undefined);
-      const history = await fetchDeepDiveSeries(metricsRef.current, resolved, endMs, bucketMs, analysisDays ?? 30, execute);
+      const resolved = target ?? (resolveTarget ? await resolveTarget(candidate, JSON.stringify(new Date(bucketStart).toISOString()), JSON.stringify(new Date(bucketEnd).toISOString()), endMs, bucketMs, executor) : undefined);
+      const history = await fetchDeepDiveSeries(metricsRef.current, resolved, endMs, bucketMs, analysisDays ?? 30, executor);
       const primary = history.series.findIndex(item => item.label === candidate.metric.label);
       if (primary < 0) throw new Error(`Could not load ${candidate.metric.label} history. ${history.errors.join(" ")}`);
       const currentIndex = Math.floor((bucketStart - history.startMs) / bucketMs);
       const analysis = analyzeDeepDive(history.series, primary, currentIndex, riskZ, lookback);
       if (!analysis.valid) throw new Error(`No valid ${candidate.metric.label} buckets were returned for the requested ${analysisDays ?? 30} days.`);
-      const context = await fetchDeepDiveContext(metricsRef.current, history.series, resolved, history.startMs, endMs, bucketMs, currentIndex, execute);
+      const context = await fetchDeepDiveContext(metricsRef.current, history.series, resolved, history.startMs, endMs, bucketMs, currentIndex, executor);
       return { ...history, analysis, context, endMs, currentIndex, target: resolved, candidate };
     }
     setLoading(true);
     setShowAllEpisodes(false);
     setResult(null);
     setError(null);
+    setSpikeRetry(false);
     run().then(value => { if (active) setResult(value); }).catch(reason => {
-      if (active) setError(formatQueryError(reason));
+      if (active) {
+        setError(formatQueryError(reason));
+        if (isScanLimitError(reason) && !noScanLimit) setSpikeRetry(true);
+      }
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, mode, execute]);
+  }, [candidate, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays, mode, execute, noScanLimit]);
 
   useEffect(() => {
     if (!patternsRequested) return;
@@ -164,12 +173,14 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
     setPatternsLoading(true);
     setPatternsError(null);
     setPatternsResult(null);
+    setPatternsRetry(false);
+    const pExecutor = noScanLimit ? withNoScanLimit(execute) : execute;
     async function runPatterns(): Promise<PatternsResult> {
       const now = Date.now();
       const selectedFromMs = resolveDqlTimeframeEnd(from, now);
       const selectedToMs = resolveDqlTimeframeEnd(to, now);
       const endMs = Math.floor(selectedToMs / bucketMs) * bucketMs;
-      const history = await fetchDeepDiveSeries(metricsRef.current, undefined, endMs, bucketMs, analysisDays ?? 30, execute);
+      const history = await fetchDeepDiveSeries(metricsRef.current, undefined, endMs, bucketMs, analysisDays ?? 30, pExecutor);
       return { ...history, key: patternsKey, endMs, selectedFromMs, selectedToMs };
     }
     runPatterns()
@@ -177,11 +188,14 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
         if (active) setPatternsResult(result);
       })
       .catch(reason => {
-        if (active) setPatternsError(formatQueryError(reason));
+        if (active) {
+          setPatternsError(formatQueryError(reason));
+          if (isScanLimitError(reason) && !noScanLimit) setPatternsRetry(true);
+        }
       })
       .finally(() => { if (active) setPatternsLoading(false); });
     return () => { active = false; };
-  }, [patternsRequested, patternsKey, from, to, bucketMs, analysisDays, execute]);
+  }, [patternsRequested, patternsKey, from, to, bucketMs, analysisDays, execute, noScanLimit]);
 
   const exportPdf = () => {
     const ready = mode === "patterns" ? currentPatterns && !patternsLoading : currentResult && !loading;
@@ -259,12 +273,12 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
             <style>{`@keyframes deep-dive-spin { to { transform: rotate(360deg); } }`}</style>
             <div>Analyzing {analysisDays ?? 30} days at {bucketMs / 60000}-minute resolution (parallelized queries). This may take a while.</div>
           </div>}
-          {mode === "patterns" && patternsError && <div role="alert" style={{ color: "#F87171", ...card }}>All-Bucket Patterns failed: {patternsError}</div>}
+          {mode === "patterns" && patternsError && <div role="alert" style={{ color: "#F87171", ...card }}>All-Bucket Patterns failed: {patternsError}{patternsRetry && <button type="button" onClick={() => { setPatternsError(null); setPatternsRetry(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 20, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
           {mode === "patterns" && currentPatterns && !patternsLoading && <>
             <AllBucketPatternsReport series={currentPatterns.series} errors={currentPatterns.errors} startMs={currentPatterns.startMs} endMs={currentPatterns.endMs} selectedFromMs={currentPatterns.selectedFromMs} selectedToMs={currentPatterns.selectedToMs} bucketMs={bucketMs} riskZ={riskZ} lookback={lookback} onInvestigationHistory={reportInvestigation} renderSaveWatchpoint={(primaryIndex, watchpoint) => <SaveWatchpointButton metrics={metrics} series={currentPatterns.series} primaryIndex={primaryIndex} watchpoint={watchpoint} threshold={riskZ} lookback={lookback} bucketMs={bucketMs} validationEndMs={currentPatterns.endMs} />} />
             <DimensionScanPanel metrics={metrics} endMs={currentPatterns.endMs} bucketMs={bucketMs} analysisDays={analysisDays ?? 30} riskZ={riskZ} lookback={lookback} />
           </>}
-          {mode === "spike" && error && <div role="alert" style={{ color: "#F87171", ...card }}>Deep Dive failed: {error}</div>}
+          {mode === "spike" && error && <div role="alert" style={{ color: "#F87171", ...card }}>Deep Dive failed: {error}{spikeRetry && <button type="button" onClick={() => { setError(null); setSpikeRetry(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 20, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
           {mode === "spike" && currentResult && evidence && (() => { const result = currentResult; const lead = result.analysis.indicators[0]; const pair = result.analysis.pairs[0]; const watchpoint = evidence.watchpoint; return <>
             <div style={card}><strong>Scenario</strong><div>{candidate.metric.label} was elevated in {result.analysis.elevated} of {result.analysis.valid} valid buckets ({pct(result.analysis.elevated, result.analysis.valid)}) across {result.analysis.episodes} distinct episodes. Longest episode: {(result.analysis.longestEpisode * bucketMs / 60000).toFixed(1)} minutes; peak: {result.analysis.peakZ.toFixed(2)}σ.</div><SpikeTimeline events={result.analysis.timeline} startMs={result.startMs} bucketMs={bucketMs} /></div>
             <div style={card}><strong>Deep Dive Analysis</strong><div>{analysisDays ?? 30} days ending {new Date(result.endMs).toLocaleString()} · {bucketMs / 60000}-minute buckets · risk ≥ {riskZ}σ · {result.analysis.valid}/{Math.round((result.endMs - result.startMs) / bucketMs)} valid primary buckets</div><div style={{ opacity: 0.7 }}>Scores compare deterioration with each series' {analysisDays ?? 30}-day mean and standard deviation. Missing data is excluded; temporal association does not establish cause.</div></div>

@@ -7,7 +7,8 @@ import { linearForecast } from "./ForecastModal";
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import { getDqlDimensions, getDqlHistory, usesMobileSessionRows } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { withNoScanLimit } from "./DqlDrillData";
 import type { DqlDrillContext } from "./DqlDrillData";
 import { summarizeDrillHistory } from "../drillHistory";
 import { estimateObservedConversionValue, formatObservedConversionValue } from "../conversionValue";
@@ -163,14 +164,23 @@ function Finding({ title, children }: { title: string; children: React.ReactNode
 
 function DrillSegments({ context }: { context: DqlDrillContext }) {
   const execute = useDetailQuery();
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [scanLimitHit, setScanLimitHit] = useState(false);
   const [result, setResult] = useState<Awaited<ReturnType<typeof getDqlDimensions>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    getDqlDimensions(context, execute).then(records => { if (active) setResult(records); })
-      .catch((err: unknown) => { if (active) setError(formatQueryError(err)); });
+    setScanLimitHit(false);
+    const executor = noScanLimit ? withNoScanLimit(execute) : execute;
+    getDqlDimensions(context, executor).then(records => { if (active) setResult(records); })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(formatQueryError(err));
+          if (isScanLimitError(err) && !noScanLimit) setScanLimitHit(true);
+        }
+      });
     return () => { active = false; };
-  }, [context, execute]);
+  }, [context, execute, noScanLimit]);
   function segment(dimension: "country" | "os") {
     const top = result && aggregateDqlDimensions(result, dimension)
       .filter(slice => (slice.avg ?? slice.value) > 0)
@@ -178,7 +188,7 @@ function DrillSegments({ context }: { context: DqlDrillContext }) {
     const estimate = top?.numerator === undefined ? undefined : estimateObservedConversionValue(top.numerator, context.metric);
     return top ? `${top.name}: ${makeMetricFmt(top.avg === undefined ? context.metric.drilldownDimensionDisplayUnit ?? context.metric.displayUnit : "pct")(top.avg ?? top.value)}${top.denominator != null ? ` across ${top.denominator.toLocaleString()} sessions` : ""}${estimate ? ` · estimated converted value ${formatObservedConversionValue(estimate)}` : ""}` : "No nonzero values reported";
   }
-  if (error) return <Finding title="Segment data unavailable">{error}</Finding>;
+  if (error) return <Finding title="Segment data unavailable">{error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</Finding>;
   if (!result) return <Finding title="Selected timeframe segments">Loading…</Finding>;
   try {
     return <Finding title="Leading segments in the selected timeframe">
@@ -193,17 +203,26 @@ function DrillSegments({ context }: { context: DqlDrillContext }) {
 
 function DetailedHistory({ type, context, personaLabel, days }: { type: MobileSessionDrill; context: DqlDrillContext; personaLabel: string; days: number }) {
   const execute = useDetailQuery();
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [scanLimitHit, setScanLimitHit] = useState(false);
   const [history, setHistory] = useState<Awaited<ReturnType<typeof getDqlHistory>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     setHistory(null);
     setError(null);
-    getDqlHistory(context, days, 60, execute).then(result => { if (active) setHistory(result); })
-      .catch((err: unknown) => { if (active) setError(formatQueryError(err)); });
+    setScanLimitHit(false);
+    const executor = noScanLimit ? withNoScanLimit(execute) : execute;
+    getDqlHistory(context, days, 60, executor).then(result => { if (active) setHistory(result); })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(formatQueryError(err));
+          if (isScanLimitError(err) && !noScanLimit) setScanLimitHit(true);
+        }
+      });
     return () => { active = false; };
-  }, [context, execute, days]);
-  if (error) return <div role="alert">{error}</div>;
+  }, [context, execute, days, noScanLimit]);
+  if (error) return <div role="alert">{error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>;
   if (!history) return <div role="status">Loading hourly history…</div>;
   const { values, startMs, endMs, bucketMs } = history;
   const stats = summarizeDrillHistory(values);

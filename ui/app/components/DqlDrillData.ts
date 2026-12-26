@@ -3,7 +3,7 @@ import type { FilterSegments } from "@dynatrace-sdk/client-query";
 import type { HeatMetricConfig } from "../types";
 import { DEFAULT_HEAT_METRICS } from "../constants";
 import { buildDqlDetailQuery, buildMobileErrorDetailQuery, buildMobileSessionDetailQuery, dqlHistoryChunks, isFrontendSessionErrorRateQuery, parseDqlHistory, parseMetricTimeline, resolveDqlTimeframeEnd } from "../queries";
-import { HistoryScanLimitError, isScanLimitNotification } from "./HistoryChunkRetry";
+import { HistoryScanLimitError, isScanLimitNotification, fetchAdaptiveHistoryChunk } from "./HistoryChunkRetry";
 
 export interface DqlDrillContext {
   metric: HeatMetricConfig;
@@ -20,6 +20,15 @@ export function usesMobileSessionRows(ctx: DqlDrillContext): boolean {
 }
 
 export type DetailQuery = (query: string, requireComplete?: boolean) => Promise<Record<string, unknown>[]>;
+
+function injectNoScanLimit(query: string): string {
+  if (/scanLimitGBytes\s*:\s*-?\d+/.test(query)) return query.replace(/scanLimitGBytes\s*:\s*-?\d+/g, "scanLimitGBytes: -1");
+  return query.replace(/^(fetch\b[^\n]*)/m, "$1, scanLimitGBytes: -1");
+}
+
+export function withNoScanLimit(execute: DetailQuery): DetailQuery {
+  return (query) => execute(injectNoScanLimit(query), false);
+}
 
 export function createDetailQuery(segments: FilterSegments): DetailQuery {
   const snapshot = segments.map(segment => ({ ...segment, ...(segment.variables ? { variables: segment.variables.map(variable => ({ ...variable, values: [...variable.values] })) } : {}) }));
@@ -93,20 +102,30 @@ export async function getDqlHistory(ctx: DqlDrillContext, days: number, minutes:
   const startMs = endMs - days * 86400000;
   const values: number[] = [];
   const maxBuckets = isFrontendSessionErrorRateQuery(ctx.metric.dqlQuery) ? Math.max(1, Math.floor(86400000 / bucketMs)) : 1400;
-  for (const { startMs: chunkStart, endMs: chunkEnd } of dqlHistoryChunks(startMs, endMs, bucketMs, maxBuckets)) {
-    const from = JSON.stringify(new Date(chunkStart).toISOString());
-    const to = JSON.stringify(new Date(chunkEnd).toISOString());
-    const interval = `${minutes}m`;
-    const query = ctx.mobileSession
-      ? buildMobileSessionDetailQuery(ctx.row, from, to, "history", interval)
+  const interval = `${minutes}m`;
+  const buildChunkQuery = (sub: { startMs: number; endMs: number }): string | undefined => {
+    const f = JSON.stringify(new Date(sub.startMs).toISOString());
+    const t = JSON.stringify(new Date(sub.endMs).toISOString());
+    return ctx.mobileSession
+      ? buildMobileSessionDetailQuery(ctx.row, f, t, "history", interval)
       : ctx.errorFrontend && ctx.errorType !== undefined
-        ? buildMobileErrorDetailQuery(ctx.errorFrontend, ctx.errorType, from, to, "history", interval)
+        ? buildMobileErrorDetailQuery(ctx.errorFrontend, ctx.errorType, f, t, "history", interval)
         : ctx.metric.drilldownHistoryQuery?.trim()
-          ? buildDqlDetailQuery(ctx.metric.drilldownHistoryQuery, ctx.row, from, to, interval, ctx.metric)
+          ? buildDqlDetailQuery(ctx.metric.drilldownHistoryQuery, ctx.row, f, t, interval, ctx.metric)
           : undefined;
-    if (!query) throw new Error("Configure a per-row history DQL query in metric settings.");
-    const records = await execute(query);
-    values.push(...parseDqlHistory(records, chunkStart, chunkEnd, bucketMs));
+  };
+  for (const { startMs: chunkStart, endMs: chunkEnd } of dqlHistoryChunks(startMs, endMs, bucketMs, maxBuckets)) {
+    const subResults = await fetchAdaptiveHistoryChunk(
+      { startMs: chunkStart, endMs: chunkEnd },
+      bucketMs,
+      async (sub) => {
+        const q = buildChunkQuery(sub);
+        if (!q) throw new Error("Configure a per-row history DQL query in metric settings.");
+        return parseDqlHistory(await execute(q), sub.startMs, sub.endMs, bucketMs);
+      },
+      () => true
+    );
+    values.push(...subResults.flat());
   }
   return { values: parseMetricTimeline(values, ctx.metric.displayUnit), bucketMs, startMs, endMs };
 }

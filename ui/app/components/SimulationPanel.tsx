@@ -5,7 +5,8 @@ import { automaticTraffic, fetchSimulationHistory } from "./SimulationData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import type { SimulationContext, SimulationHistory } from "./SimulationData";
 import { PopupCloseButton, PopupWindow } from "./PopupWindow";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { withNoScanLimit } from "./DqlDrillData";
 
 const card: React.CSSProperties = { background: "rgba(255,255,255,0.045)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 9, padding: 14 };
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -14,6 +15,8 @@ const tickText = (n: number) => n !== 0 && (Math.abs(n) >= 1e15 || Math.abs(n) <
 
 export function SimulationPanel({ context, onClose }: { context: SimulationContext; onClose: () => void }) {
   const execute = useDetailQuery();
+  const [noScanLimit, setNoScanLimit] = useState(false);
+  const [scanLimitHit, setScanLimitHit] = useState(false);
   const [history, setHistory] = useState<SimulationHistory | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -37,12 +40,19 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
       setLoading(true);
       setHistory(null);
       setError("");
-      fetchSimulationHistory(context, historyDays, undefined, () => requests.current === requestId, execute).then(data => { if (requests.current === requestId) setHistory(data); })
-        .catch(reason => { if (requests.current === requestId) setError(formatQueryError(reason)); })
+      setScanLimitHit(false);
+      const executor = noScanLimit ? withNoScanLimit(execute) : execute;
+      fetchSimulationHistory(context, historyDays, undefined, () => requests.current === requestId, executor).then(data => { if (requests.current === requestId) setHistory(data); })
+        .catch(reason => {
+          if (requests.current === requestId) {
+            setError(formatQueryError(reason));
+            if (isScanLimitError(reason) && !noScanLimit) setScanLimitHit(true);
+          }
+        })
         .finally(() => { if (requests.current === requestId) setLoading(false); });
     }
     return () => { requests.current++; };
-  }, [context, historyDays, execute]);
+  }, [context, historyDays, execute, noScanLimit]);
 
   const denominatorMatches = result && (
     (context.metric.type === "ratio" && context.metric.denominatorKey === "dt.service.request.count" && history?.trafficLabel === "Service requests per hour")
@@ -155,7 +165,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
           <strong style={{ color: "#e5dcff", fontSize: 16 }}>Loading aligned hourly history…</strong>
           <span style={{ color: "#a9bad4" }}>Loading metric and traffic history in bounded chunks for the selected row. Scan-limited chunks are retried in smaller windows; larger histories and retries may take longer.</span>
         </div>}
-        {error && <div role="alert" style={{ color: "#fca5a5" }}>{error}</div>}
+        {error && <div role="alert" style={{ color: "#fca5a5" }}>{error}{scanLimitHit && <button type="button" onClick={() => { setError(""); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 12, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
         {history && result && <div ref={reportRef} style={{ display: "grid", gap: 14 }}>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
             <div style={card}><div style={{ color: "#a9bad4" }}>Observed average</div><strong style={{ fontSize: 21 }}>{text(points.length ? result.baselineValue : null)}</strong></div>

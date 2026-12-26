@@ -3,7 +3,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
 import { AnalysisWindowControl } from "./AnalysisWindowControl";
-import { formatQueryError } from "./HistoryChunkRetry";
+import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
 
 // ─── Types & Constants ────────────────────────────────────────────────────────
 
@@ -14,6 +14,7 @@ export interface KpiHeatmapPanelProps {
   onDragStart: (event: React.MouseEvent<HTMLDivElement>) => void;
   onClose: () => void;
   getRequeryData: (days: number) => Promise<{ values: number[]; bucketMs: number; unit?: string; startMs?: number }>;
+  getRequeryDataUnlimited?: (days: number) => Promise<{ values: number[]; bucketMs: number; unit?: string; startMs?: number }>;
   neutralAnalysis?: boolean;
 }
 
@@ -245,8 +246,10 @@ function exportKpiHeatmapPdf(grid: (number | null)[][], zGrid: (number | null)[]
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, onClose, getRequeryData, neutralAnalysis = false }: KpiHeatmapPanelProps) {
+export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, onClose, getRequeryData, getRequeryDataUnlimited, neutralAnalysis = false }: KpiHeatmapPanelProps) {
   const [days, setDays] = React.useState(30);
+  const [noScanLimit, setNoScanLimit] = React.useState(false);
+  const [scanLimitHit, setScanLimitHit] = React.useState(false);
   const [values, setValues]               = React.useState<number[]>([]);
   const [unit, setUnit]                   = React.useState<string | undefined>();
   const [activeBucketMs, setActiveBucketMs] = React.useState(3_600_000);
@@ -265,7 +268,9 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
     let active = true;
     setLoading(true);
     setError(null);
-    getRequeryData(days)
+    setScanLimitHit(false);
+    const fetcher = noScanLimit && getRequeryDataUnlimited ? getRequeryDataUnlimited : getRequeryData;
+    fetcher(days)
       .then(result => {
         if (!active) return;
         if (result.values.length > 0) {
@@ -275,10 +280,14 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
           setStartMs(result.startMs);
         } else setError("No history returned.");
       })
-      .catch((err: unknown) => { if (active) setError(formatQueryError(err)); })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(formatQueryError(err));
+        if (isScanLimitError(err) && !noScanLimit && getRequeryDataUnlimited) setScanLimitHit(true);
+      })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [days]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [days, noScanLimit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   React.useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -373,7 +382,15 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
         {loading ? (
           <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading {days} days of data…</div>
         ) : error ? (
-          <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>{error}</div>
+          <div>
+            <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>{error}</div>
+            {scanLimitHit && (
+              <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }}
+                style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>
+                Retry without scan limit (may increase costs)
+              </button>
+            )}
+          </div>
         ) : (
           <>
             {/* Day headers */}

@@ -4,7 +4,7 @@ import { ForecastModal } from "./ForecastModal";
 import { KpiHeatmapPanel } from "./KpiHeatmapPanel";
 import { DimensionModal } from "./DimensionModal";
 import type { DimSlice } from "./DimensionModal";
-import { getDqlDimensions, getDqlHistory } from "./DqlDrillData";
+import { getDqlDimensions, getDqlHistory, withNoScanLimit } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import type { DqlDrillContext } from "./DqlDrillData";
 import { aggregateDqlDimensions } from "../queries";
@@ -25,6 +25,7 @@ export function DqlSharedPanel({ type, context, label, onClose }: { type: "forec
     window.addEventListener("mouseup", up);
   }, [pos]);
   const history = (days: number, minutes: number) => getDqlHistory(context, days, minutes, execute);
+  const historyUnlimited = (days: number, minutes: number) => getDqlHistory(context, days, minutes, withNoScanLimit(execute));
   const dimensions = (days: number) => {
     if (!pendingDimensions.current || pendingDimensions.current.days !== days) {
       pendingDimensions.current = { days, promise: getDqlDimensions({ ...context, ...analysisWindow(context.to, days) }, execute) };
@@ -42,7 +43,13 @@ export function DqlSharedPanel({ type, context, label, onClose }: { type: "forec
     const isPercentage = context.metric.displayUnit === "pct" || context.metric.displaySuffix?.trim() === "%" || /conversion/i.test(context.metric.label);
     return createPortal(<ForecastModal label={label} sparkline={[]} maxValue={isPercentage ? 100 : undefined} valueSuffix={isPercentage ? "%" : context.metric.displaySuffix?.trim()} fromMs={0} toMs={0} onClose={onClose} getRequeryData={history} />, document.body);
   }
-  if (type === "heatmap") return <KpiHeatmapPanel label={label} pos={pos} onDragStart={onDragStart} onClose={onClose} getRequeryData={async (days) => ({ ...await history(days, 60), unit: context.metric.displayUnit === "pct" ? "%" : ["ms", "ns->ms", "µs->ms"].includes(context.metric.displayUnit ?? "") ? "ms" : context.metric.displaySuffix })} neutralAnalysis />;
+  if (type === "heatmap") {
+    const unit = context.metric.displayUnit === "pct" ? "%" : ["ms", "ns->ms", "µs->ms"].includes(context.metric.displayUnit ?? "") ? "ms" : context.metric.displaySuffix;
+    return <KpiHeatmapPanel label={label} pos={pos} onDragStart={onDragStart} onClose={onClose}
+      getRequeryData={async (days) => ({ ...await history(days, 60), unit })}
+      getRequeryDataUnlimited={async (days) => ({ ...await historyUnlimited(days, 60), unit })}
+      neutralAnalysis />;
+  }
   const firstTitle = context.mobileSession || context.errorFrontend ? "Country" : context.metric.drilldownDimensionFirstLabel?.trim() || "Country";
   const secondTitle = context.mobileSession || context.errorFrontend ? "Operating system" : context.metric.drilldownDimensionSecondLabel?.trim() || "Operating system";
   return <DimensionModal label={label} onClose={onClose} fetchGeo={(_, days) => slices("country", days)} fetchBrowser={(_, days) => slices("os", days)} strictData configurableAnalysis firstTitle={firstTitle} secondTitle={secondTitle} description={`${firstTitle} & ${secondTitle}${context.errorFrontend ? " · error events may differ from metric counts" : ""}`} />;
