@@ -1221,7 +1221,7 @@ function AssessmentBucketRow({ title, status, tone, before, current, after, avai
   const isDisabled = onOpenProblems ? false : !available;
   return (
     <button type="button" disabled={isDisabled} onClick={available ? onSelect : undefined}
-      title={available ? "Open this bucket in Why Is This Hot" : "Why Is This Hot is unavailable because the bucket is incomplete, missing, or timelines differ"}
+      title={onOpenProblems ? (available ? "Launch Why Is This Hot for this bucket" : "Why Is This Hot is unavailable for this bucket") : (available ? "Open this bucket in Bucket Diagnosis" : "Bucket Diagnosis is unavailable because the bucket is incomplete, missing, or timelines differ")}
       style={{ width: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 24px", padding: "14px 18px", background: colors.background, borderRadius: 8, marginBottom: 8, border: `1px solid ${colors.border}`, borderLeft: `5px solid ${colors.border}`, color: "#fff", textAlign: "left", cursor: available ? "pointer" : "default" }}>
       <span style={{ flex: "1 1 235px", minWidth: 0 }}>
         <span style={{ display: "block", fontSize: 15, fontWeight: 700 }}>{title}</span>
@@ -1241,7 +1241,8 @@ function AssessmentBucketRow({ title, status, tone, before, current, after, avai
       {onOpenProblems ? (
         <span
           onClick={(e) => { e.stopPropagation(); onOpenProblems(); }}
-          style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#a9ceff", cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted" }}
+          title="Launch problems for this bucket's timeframe"
+          style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#a9ceff", cursor: "pointer" }}
         >Open problems →</span>
       ) : (
         <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, color: "#fff" }}>{available ? "Open bucket →" : "Bucket unavailable"}</span>
@@ -1393,7 +1394,7 @@ function ProblemAssessment({ counts, heatScores, bucketLabel, bucketDetails, onS
                 const fromMs = resolveDqlTimeframeEnd(from);
                 const bucketStart = fromMs + event.index * bucketMs;
                 const bucketEnd = fromMs + (event.index + 1) * bucketMs;
-                const url = `${getEnvironmentUrl()}/ui/apps/dynatrace.davis.problems/?from=${bucketStart}&to=${bucketEnd}`;
+                const url = `${getEnvironmentUrl()}/ui/apps/dynatrace.davis.problems/?from=${new Date(bucketStart).toISOString()}&to=${new Date(bucketEnd).toISOString()}`;
                 window.open(url, "_blank", "noopener,noreferrer");
               } catch { window.open(`${getEnvironmentUrl()}/ui/apps/dynatrace.davis.problems/`, "_blank", "noopener,noreferrer"); }
             };
