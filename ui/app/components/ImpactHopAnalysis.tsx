@@ -248,13 +248,14 @@ function TimelineChart({ title, series, startMs, endMs, formatValue, note, scale
   </div>;
 }
 
-function HopTrendCharts({ rootId, topology, graph, trends, loading, error }: {
+function HopTrendCharts({ rootId, topology, graph, trends, loading, error, onScanLimitRetry }: {
   rootId: string;
   topology: ImpactTopology;
   graph: ImpactGraphModel;
   trends: ImpactHopTrends | null;
   loading: boolean;
   error: string | null;
+  onScanLimitRetry?: () => void;
 }) {
   const depths = useMemo(() => getImpactHopDepths(rootId, topology.edges), [rootId, topology.edges]);
   const trafficSeries = trends?.traffic.status === "available" ? trends.traffic.data : null;
@@ -272,7 +273,7 @@ function HopTrendCharts({ rootId, topology, graph, trends, loading, error }: {
     <div style={panelStyle}>
       <PanelTitle detail="Service metrics are grouped by shortest hop. Request totals sum service-level requests and may count a request again at another service.">Per-hop trends</PanelTitle>
       {loading && <div role="status">Loading request and trace trend series…</div>}
-      {error && <div role="alert" style={{ color: "#FCA5A5" }}>Trend query failed: {error}{scanLimitHit && <button type="button" onClick={() => { setTrendError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
+      {error && <div role="alert" style={{ color: "#FCA5A5" }}>Trend query failed: {error}{onScanLimitRetry && <button type="button" onClick={onScanLimitRetry} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
       {!loading && !error && !trends && <div>No representative service entities are available for trend queries.</div>}
       {!loading && trends?.traffic.status === "error" && <div role="alert" style={{ color: "#FCA5A5" }}>{trends.traffic.reason}</div>}
       {!loading && trends?.traffic.status === "unavailable" && <div>{trends.traffic.reason}</div>}
@@ -388,7 +389,7 @@ export function ImpactHopAnalysis({ context, topology, graph, serviceCalls, serv
       <button onClick={() => setSelectedId(null)} style={{ marginTop: 6, border: "1px solid rgba(255,255,255,0.15)", background: "rgba(255,255,255,0.05)", color: "#DCE7FA", borderRadius: 5, padding: "3px 8px", fontSize: 10, cursor: "pointer" }}>Clear selection</button>
     </section>}
     <RankedPathsTable rootId={context.entityId ?? ""} topology={topology} calls={serviceCalls} traffic={serviceTraffic} selectedId={selectedId} onSelect={setSelectedId} />
-    <HopTrendCharts rootId={context.entityId ?? ""} topology={topology} graph={graph} trends={trends} loading={trendLoading} error={trendError} />
+    <HopTrendCharts rootId={context.entityId ?? ""} topology={topology} graph={graph} trends={trends} loading={trendLoading} error={trendError} onScanLimitRetry={scanLimitHit ? () => { setTrendError(null); setScanLimitHit(false); setNoScanLimit(true); } : undefined} />
     <EvidenceCard topology={topology} calls={serviceCalls} traffic={serviceTraffic} graph={graph} trends={trends} />
   </div>;
 }
