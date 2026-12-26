@@ -1531,6 +1531,22 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
   const heatmapDragRef = React.useRef<{ startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
 
   const higherIsBetter = useMemo(() => isHigherBetter(metricKey, metricLabel), [metricKey, metricLabel]);
+  const [sortMode, setSortMode] = useState<"biggest-change" | "worst-value">("biggest-change");
+  const sortedSections = useMemo(() => {
+    if (!sections) return null;
+    if (sortMode !== "biggest-change") return sections;
+    return sections.map(section => ({
+      ...section,
+      rows: [...section.rows].sort((a, b) => {
+        const score = (r: EntityRow) => {
+          if (!r.prevValue || r.prevValue <= 0) return 0;
+          const pct = (r.avgValue - r.prevValue) / r.prevValue;
+          return higherIsBetter ? -pct : pct;
+        };
+        return score(b) - score(a);
+      }),
+    }));
+  }, [sections, sortMode, higherIsBetter]);
 
   function openChip(type: "forecast" | "diagnose" | "baseline" | "heatmap" | "dimension" | "impact" | "anomaly", row: EntityRow) {
     if (!cfg) return;
@@ -1703,7 +1719,13 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
             {cfg && <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>Top impacted {cfg.appLabel.toLowerCase()} · selected {timeScope} · click a chip to drill down</div>}
             {!cfg && <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>Custom DQL metric · selected {timeScope} · no entity drill-down available</div>}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setSortMode(m => m === "biggest-change" ? "worst-value" : "biggest-change")}
+              title={sortMode === "biggest-change" ? "Sorted by biggest % change from prior period — click to sort by worst absolute value" : "Sorted by worst absolute value — click to sort by biggest change"}
+              style={{ fontSize: 10, padding: "3px 9px", background: sortMode === "biggest-change" ? "rgba(255,61,154,0.12)" : "rgba(69,137,255,0.1)", border: `1px solid ${sortMode === "biggest-change" ? "rgba(255,61,154,0.4)" : "rgba(69,137,255,0.3)"}`, borderRadius: 5, color: sortMode === "biggest-change" ? "#FF3D9A" : "#7ab4ff", cursor: "pointer", fontWeight: 600, whiteSpace: "nowrap" as const }}
+            >{sortMode === "biggest-change" ? "▲ Biggest Change" : "↓ Worst Value"}</button>
             {canToggleRange && <FtrTimeRangeToggle value={timeScope} onChange={setTimeScope} />}
             <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.4)", fontSize: 18, cursor: "pointer", padding: "0 4px", lineHeight: 1 }}>✕</PopupCloseButton>
           </div>
@@ -1719,7 +1741,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
           {cfg && error && (
             <div style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {error}</div>
           )}
-          {cfg && sections?.map(section => <section key={section.dimension} aria-label={`Dimension ${section.dimension}`}>
+          {cfg && sortedSections?.map(section => <section key={section.dimension} aria-label={`Dimension ${section.dimension}`}>
             <div style={{ padding: "10px 16px 4px", fontSize: 12, fontWeight: 700, color: "#AFC7F2" }}>By {section.dimension}</div>
             {section.error && <div role="alert" style={{ padding: "8px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {section.error}</div>}
             {!section.error && section.rows.length === 0 && <div style={{ padding: "12px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this dimension in the selected timeframe.</div>}
@@ -1728,13 +1750,20 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
               ? (row.avgValue - row.prevValue) / row.prevValue * 100
               : null;
             const showDelta = delta != null && Math.abs(delta) >= 2;
-            const worsening = delta != null && delta > 2;
+            const worsening = delta != null && (higherIsBetter ? delta < -2 : delta > 2);
+            const anomalyPct = delta != null ? (higherIsBetter ? -delta : delta) : null;
+            const borderColor = anomalyPct == null ? "rgba(255,255,255,0.05)"
+              : anomalyPct > 50 ? "#FF3D9A"
+              : anomalyPct > 20 ? "#FFF04D"
+              : anomalyPct > 5  ? "rgba(255,131,43,0.7)"
+              : "rgba(255,255,255,0.05)";
+            const rankColor = i === 0 ? "#FF3D9A" : i < 3 ? "#FFF04D" : "rgba(255,255,255,0.3)";
             return (
               <div
-                key={i}
-                style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px" }}
+                key={row.dimensionValue}
+                style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px", borderLeft: `3px solid ${borderColor}` }}
               >
-                <div style={{ width: 20, textAlign: "center", fontSize: 11, color: "rgba(255,255,255,0.3)", flexShrink: 0 }}>{i + 1}</div>
+                <div style={{ width: 20, textAlign: "center", fontSize: 11, color: rankColor, fontWeight: i < 3 ? 700 : 400, flexShrink: 0 }}>{i + 1}</div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: "#C9D8F0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.displayName}</div>
                   {row.sub && <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.sub}</div>}
@@ -1746,7 +1775,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
                   )}
                 </div>
                 {showDelta && (
-                  <div style={{ fontSize: 10, padding: "2px 5px", borderRadius: 4, background: worsening ? "rgba(239,68,68,0.15)" : "rgba(16,185,129,0.15)", color: worsening ? "#F87171" : "#34D399", flexShrink: 0, fontWeight: 600 }}>
+                  <div style={{ fontSize: sortMode === "biggest-change" ? 11 : 10, padding: sortMode === "biggest-change" ? "3px 6px" : "2px 5px", borderRadius: 4, background: worsening ? "rgba(239,68,68,0.15)" : "rgba(16,185,129,0.15)", color: worsening ? "#F87171" : "#34D399", flexShrink: 0, fontWeight: 600 }}>
                     {worsening ? "▲" : "▼"} {Math.abs(delta).toFixed(0)}%
                   </div>
                 )}
@@ -1826,7 +1855,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
         {cfg && (
           <div style={{ padding: "10px 16px", borderTop: "1px solid rgba(255,255,255,0.07)" }}>
             <div style={{ fontSize: 10, color: "rgba(255,255,255,0.22)", marginBottom: 8, lineHeight: 1.5 }}>
-              % chips compare <strong style={{ color: "rgba(255,255,255,0.4)" }}>current timeframe vs. previous equal-length timeframe</strong> &nbsp;·&nbsp; <span style={{ color: "#F87171" }}>▲</span> worsened &nbsp;·&nbsp; <span style={{ color: "#34D399" }}>▼</span> improved &nbsp;·&nbsp; no chip = stable (&lt;2%) or no prior data
+              % chips compare <strong style={{ color: "rgba(255,255,255,0.4)" }}>current timeframe vs. previous equal-length timeframe</strong> &nbsp;·&nbsp; <span style={{ color: "#F87171" }}>▲</span> worsened &nbsp;·&nbsp; <span style={{ color: "#34D399" }}>▼</span> improved &nbsp;·&nbsp; no chip = stable (&lt;2%) or no prior data &nbsp;·&nbsp; <span style={{ color: "#FF3D9A" }}>left border</span> = anomaly intensity
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button

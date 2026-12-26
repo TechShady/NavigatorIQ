@@ -305,8 +305,8 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
   const grid  = React.useMemo(() => buildGrid(values, activeBucketMs, startMs), [values, activeBucketMs, startMs]);
   const zGrid = React.useMemo(() => buildZGrid(grid), [grid]);
   const analysis = React.useMemo(
-    () => (showAnalysis || highlightMode) ? analyzeGrid(grid, label, unit, neutralAnalysis) : null,
-    [grid, showAnalysis, highlightMode, label, unit, neutralAnalysis]
+    () => grid.some(row => row.some(v => v !== null)) ? analyzeGrid(grid, label, unit, neutralAnalysis) : null,
+    [grid, label, unit, neutralAnalysis]
   );
 
   const toggleFilter = (key: LevelKey) => setFilterLevel(prev => prev === key ? null : key);
@@ -450,6 +450,18 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
               ))}
               {filterLevel && <div onClick={() => setFilterLevel(null)} style={{ fontSize: 9, opacity: 0.45, cursor: "pointer", alignSelf: "center", padding: "3px 6px", borderRadius: 4, background: "rgba(255,255,255,0.05)" }}>&#x2715; Clear</div>}
             </div>
+
+            {/* Heat summary strip — always visible when anomalies exist */}
+            {analysis && !showAnalysis && (analysis.hotCellCount > 0 || analysis.spikeCellCount > 0) && (
+              <div style={{ marginTop: 8, padding: "6px 10px", background: "rgba(255,7,58,0.06)", border: "1px solid rgba(255,7,58,0.15)", borderRadius: 6, fontSize: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" as const }}>
+                <span style={{ color: "#FF3D9A", fontWeight: 700 }}>&#x26A1;</span>
+                <span style={{ color: "#FF832B", fontWeight: 600 }}>{neutralAnalysis ? "Highest" : "Worst"}: {analysis.worstHourText}</span>
+                {analysis.spikeCellCount > 0 && <span style={{ color: "#FF073A", fontWeight: 600 }}>{analysis.spikeCellCount} spike{analysis.spikeCellCount > 1 ? "s" : ""}</span>}
+                {analysis.hotCellCount > 0 && <span style={{ color: "rgba(255,61,154,0.9)" }}>{analysis.hotCellCount} hot cell{analysis.hotCellCount > 1 ? "s" : ""}</span>}
+                {analysis.hotZoneText !== "No significant hot zone detected" && <span style={{ color: "rgba(255,255,255,0.4)" }}>· hot zone {analysis.hotZoneText}</span>}
+                <button type="button" onClick={() => setShowAnalysis(true)} style={{ marginLeft: "auto", fontSize: 9, background: "none", border: "none", color: "rgba(255,255,255,0.4)", cursor: "pointer", padding: 0, textDecoration: "underline" }}>Full analysis ▼</button>
+              </div>
+            )}
 
             {/* Analysis */}
             {showAnalysis && analysis && (
