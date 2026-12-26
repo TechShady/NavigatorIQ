@@ -7,7 +7,7 @@ import type { HeatMetricConfig, FtrPillId, FtrPillSettings } from "../types";
 import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
 import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
 import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills } from "../constants";
-import { executeDetailQuery, usesMobileSessionRows } from "./DqlDrillData";
+import { executeDetailQuery, usesMobileSessionRows, withNoScanLimit } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import { formatQueryError } from "./HistoryChunkRetry";
@@ -1564,11 +1564,11 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
     };
   }
 
-  function makeGetHeatmapData(row: EntityRow) {
+  function makeGetHeatmapData(row: EntityRow, exec = execute) {
     return async (days: number): Promise<{ values: number[]; bucketMs: number; unit?: string; startMs?: number }> => {
       if (!cfg) return { values: [], bucketMs: 3600000 };
       const endMs = Math.floor(resolveDqlTimeframeEnd(activeRange.to) / 3600000) * 3600000;
-      const values = await fetchRowSparkline(metricKey, metricLabel, cfg, row, days, 60, selectedMetric, execute, activeRange.to);
+      const values = await fetchRowSparkline(metricKey, metricLabel, cfg, row, days, 60, selectedMetric, exec, activeRange.to);
       const unit = cfg.valueUnit;
       return { values, bucketMs: 3600000, unit, startMs: endMs - days * 86400000 };
     };
@@ -1957,6 +1957,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
           onDragStart={onHeatmapDragStart}
           onClose={() => setActiveChip(null)}
           getRequeryData={makeGetHeatmapData(chipRow)}
+          getRequeryDataUnlimited={makeGetHeatmapData(chipRow, withNoScanLimit(execute))}
         />
       )}
 
