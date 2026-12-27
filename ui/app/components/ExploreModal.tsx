@@ -1423,8 +1423,10 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
     const builtIn = DEFAULT_HEAT_METRICS[persona].find(item => item.label === "Errors per Active Session-Minute");
     return !!builtIn && metric.label === builtIn.label && metric.dqlQuery === builtIn.dqlQuery && metric.drilldownQuery === builtIn.drilldownQuery;
   });
-  const sessionQuery = errorRatePersona && parsedRows?.length
-    ? buildErrorRateSessionCountQuery(parsedRows.map(row => row.displayName), activeRange.from, activeRange.to, errorRatePersona === "mobile")
+  const isMobileDqlMetric = !errorRatePersona && metric.type === "dql" &&
+    (metric.drilldownQuery?.includes("user.sessions") ?? false);
+  const sessionQuery = (errorRatePersona || isMobileDqlMetric) && parsedRows?.length
+    ? buildErrorRateSessionCountQuery(parsedRows.map(row => row.displayName), activeRange.from, activeRange.to, isMobileDqlMetric || errorRatePersona === "mobile")
     : "";
   useEffect(() => {
     if (!sessionQuery) return;
@@ -1536,7 +1538,7 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
               : anomalyPct > 5  ? "rgba(255,131,43,0.7)"
               : "rgba(255,255,255,0.05)";
             const rankColor = i === 0 ? "#FF3D9A" : i < 3 ? "#FFF04D" : "rgba(255,255,255,0.3)";
-            const sessionCount = errorRatePersona
+            const sessionCount = (errorRatePersona || isMobileDqlMetric)
               ? (currentSessionCounts?.counts?.get(row.displayName) ?? null)
               : (row.sessions != null ? row.sessions : null);
             return (

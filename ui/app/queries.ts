@@ -1235,6 +1235,7 @@ export function parseMobileSessionHistory(records: DqlRecord[], startMs?: number
 }
 
 export function parseDqlDrilldownRecords(records: DqlRecord[]): { displayName: string; value: number; numerator?: number; denominator?: number; frontend?: string; errorType?: string | null; entityId?: string; sessions?: number }[] | null {
+
   const rows = records.map((record) => {
     const rawValue = record.value;
     const value = typeof rawValue === "number" || (typeof rawValue === "string" && rawValue.trim() !== "")
