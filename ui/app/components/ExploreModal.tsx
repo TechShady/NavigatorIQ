@@ -1154,7 +1154,16 @@ function DqlFtrSparkline({ metric, rowName, from, to, execute }: {
     if (!historyQuery) return;
     let active = true;
     let query: string;
-    try { query = buildDqlDetailQuery(historyQuery, rowName, from, to, "5m", metric); }
+    try {
+      let sparklineFrom = from;
+      let sparklineTo = to;
+      try {
+        const endMs = resolveDqlTimeframeEnd(to);
+        sparklineFrom = `"${new Date(endMs - 86400000).toISOString()}"`;
+        sparklineTo = `"${new Date(endMs).toISOString()}"`;
+      } catch { /* keep original range */ }
+      query = buildDqlDetailQuery(historyQuery, rowName, sparklineFrom, sparklineTo, "5m", metric);
+    }
     catch { return; }
     execute(query).then(records => {
       if (!active) return;

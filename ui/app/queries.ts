@@ -1243,7 +1243,10 @@ export function parseDqlDrilldownRecords(records: DqlRecord[]): { displayName: s
     if (typeof record.displayName !== "string" || !record.displayName.trim() || !Number.isFinite(value)) return null;
     const row: { displayName: string; value: number; numerator?: number; denominator?: number; frontend?: string; errorType?: string | null; entityId?: string; sessions?: number } = { displayName: record.displayName, value };
     if (typeof record.entityId === "string") row.entityId = record.entityId;
-    if (typeof record.sessions === "number" && Number.isFinite(record.sessions) && record.sessions >= 0) row.sessions = record.sessions;
+    if (record.sessions != null) {
+      const s = Number(record.sessions);
+      if (Number.isFinite(s) && s >= 0) row.sessions = s;
+    }
     if ("numerator" in record || "denominator" in record) {
       const numerator = typeof record.numerator === "number" || (typeof record.numerator === "string" && record.numerator.trim() !== "") ? Number(record.numerator) : NaN;
       const denominator = typeof record.denominator === "number" || (typeof record.denominator === "string" && record.denominator.trim() !== "") ? Number(record.denominator) : NaN;
