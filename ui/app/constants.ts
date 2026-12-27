@@ -394,7 +394,7 @@ function mobileHeatMetric(label: string, seriesAggregation: string, summaryAggre
 | expand frontend.name
 | filter isNotNull(frontend.name)${indicator}
 | summarize value=${summaryAggregation}, sessions=count(), by:{displayName=frontend.name}
-| fieldsAdd value=toDouble(value)
+| fieldsAdd value=toDouble(value), sessions=toDouble(sessions)
 | sort value desc`,
     drilldownHistoryQuery: row + series,
     drilldownDimensionQuery: `${row}
