@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { HeatMetricConfig, FtrPillId, FtrPillSettings } from "../types";
-import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
+import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDetailQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
 import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
 import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills } from "../constants";
 import { executeDetailQuery, usesMobileSessionRows, withNoScanLimit } from "./DqlDrillData";
@@ -1139,6 +1139,47 @@ function FtrSparkline({ metricKey, metricLabel, cfg, row, metric, execute }: {
   );
 }
 
+// ─── DQL Sparkline (mobile / custom DQL metrics) ─────────────────────────────
+
+function DqlFtrSparkline({ metric, rowName, from, to, execute }: {
+  metric: HeatMetricConfig;
+  rowName: string;
+  from: string;
+  to: string;
+  execute: ReturnType<typeof useDetailQuery>;
+}) {
+  const [values, setValues] = useState<number[] | null>(null);
+  const historyQuery = metric.drilldownHistoryQuery?.trim();
+  useEffect(() => {
+    if (!historyQuery) return;
+    let active = true;
+    let query: string;
+    try { query = buildDqlDetailQuery(historyQuery, rowName, from, to, "5m", metric); }
+    catch { return; }
+    execute(query).then(records => {
+      if (!active) return;
+      const raw = records[0]?.value;
+      if (Array.isArray(raw)) {
+        const nums = (raw as unknown[]).map(v => v == null ? NaN : Number(v)).filter(isFinite);
+        if (nums.length >= 2) setValues(nums);
+      }
+    }).catch(() => { if (active) setValues([]); });
+    return () => { active = false; };
+  }, [historyQuery, rowName, from, to]);
+  if (!values?.length) return null;
+  const max = Math.max(...values);
+  const min = Math.min(...values);
+  const range = max - min || 1;
+  const pts = values.map((v, i) =>
+    `${(i / Math.max(values.length - 1, 1)) * 76},${22 - ((v - min) / range) * 18}`
+  ).join(" ");
+  return (
+    <svg width={80} height={24} style={{ flexShrink: 0, opacity: 0.65 }}>
+      <polyline points={pts} fill="none" stroke="#4589FF" strokeWidth={1.5} strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 interface ExploreModalProps {
@@ -1353,12 +1394,20 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
     : buildDqlDrilldownQuery(metric, activeRange.from, activeRange.to, activeInterval) ?? query;
   const activeBucketIndex = timeScope === "bucket" && canToggleRange ? 0 : bucketIndex;
   const result = useDql<Record<string, unknown>>({ query: scopedQuery });
+  const prevWindow = previousRange(activeRange.from, activeRange.to);
+  const prevScopedQuery = prevWindow
+    ? (conversionDimensions
+      ? buildConversionDrilldownQuery(metric, conversionDimensions, prevWindow.from, prevWindow.to, activeInterval) ?? ""
+      : buildDqlDrilldownQuery(metric, prevWindow.from, prevWindow.to, activeInterval) ?? "")
+    : "";
+  const prevResult = useDql<Record<string, unknown>>({ query: prevScopedQuery });
   const [activeDrill, setActiveDrill] = useState<{ type: MobileSessionDrill; frontend: string; label: string; entityId?: string; errorType?: string | null; conversionCounts?: { converted: number; sessions: number } } | null>(null);
   const [deepDiveTarget, setDeepDiveTarget] = useState<DeepDiveTarget | null>(null);
   const [simulation, setSimulation] = useState<SimulationContext | null>(null);
   const [skill, setSkill] = useState<FtrSkillContext | null>(null);
+  const [sortMode, setSortMode] = useState<"biggest-change" | "worst-value">(sortWorstFirst ? "worst-value" : "biggest-change");
   const records = result.data?.records;
-  const parsedRows = records ? parseDqlDrilldownRecords(records) : undefined;
+  const parsedRows = useMemo(() => records ? parseDqlDrilldownRecords(records) : undefined, [records]);
   const execute = useDetailQuery();
   const [sessionCounts, setSessionCounts] = useState<{ query: string; counts?: Map<string, number>; error?: string } | null>(null);
   const errorRatePersona = (["digital", "mobile"] as const).find(persona => {
@@ -1383,9 +1432,27 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
   const higherIsBetterForSort = typeof metric.warningThreshold === "number" && typeof metric.criticalThreshold === "number" && metric.warningThreshold !== metric.criticalThreshold
     ? metric.warningThreshold > metric.criticalThreshold
     : isHigherBetter(metric.metricKey, metric.label);
-  const rows = parsedRows && sortWorstFirst
-    ? [...parsedRows].sort((a, b) => (higherIsBetterForSort ? a.value - b.value : b.value - a.value) || a.displayName.localeCompare(b.displayName))
-    : parsedRows;
+  const prevMap = useMemo(() => {
+    if (!prevResult.isSuccess || !prevResult.data?.records) return null;
+    const prevRows = parseDqlDrilldownRecords(prevResult.data.records);
+    if (!prevRows) return null;
+    return new Map(prevRows.map(r => [r.displayName, r.value]));
+  }, [prevResult.isSuccess, prevResult.data?.records]);
+  const rows = useMemo(() => {
+    if (!parsedRows) return parsedRows;
+    const withPrev = parsedRows.map(row => ({ ...row, prevValue: prevMap?.get(row.displayName) }));
+    if (sortMode === "worst-value") {
+      return [...withPrev].sort((a, b) => (higherIsBetterForSort ? a.value - b.value : b.value - a.value) || a.displayName.localeCompare(b.displayName));
+    }
+    return [...withPrev].sort((a, b) => {
+      const score = (r: typeof withPrev[0]) => {
+        if (!r.prevValue || r.prevValue <= 0) return 0;
+        const pct = (r.value - r.prevValue) / r.prevValue;
+        return higherIsBetterForSort ? -pct : pct;
+      };
+      return score(b) - score(a);
+    });
+  }, [parsedRows, prevMap, sortMode, higherIsBetterForSort]);
   const mobileSession = isMobileSessionDrilldown(metric);
   const errorFrontend = getMobileErrorDrilldownFrontend(metric);
   const mobile = mobileSession || !!errorFrontend;
@@ -1413,25 +1480,25 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
         <div data-popup-drag-handle style={{ padding: "14px 16px 12px", borderBottom: "1px solid rgba(255,255,255,0.07)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div>
             <div style={{ fontSize: 14, fontWeight: 700, color: "#E0E6F0" }}>Follow the Red — {metric.label}</div>
-            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>{metric.dimensionConfig?.label || "Dimension breakdown"} · selected {timeScope}</div>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>{metric.dimensionConfig?.label || "Dimension breakdown"} · selected {timeScope} · click a chip to drill down</div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              onClick={() => setSortMode(m => m === "biggest-change" ? "worst-value" : "biggest-change")}
+              title={sortMode === "biggest-change" ? "Sorted by biggest % change from prior period — click to sort by worst absolute value" : "Sorted by worst absolute value — click to sort by biggest change"}
+              style={{ fontSize: 10, padding: "3px 9px", background: sortMode === "biggest-change" ? "rgba(255,61,154,0.12)" : "rgba(69,137,255,0.1)", border: `1px solid ${sortMode === "biggest-change" ? "rgba(255,61,154,0.4)" : "rgba(69,137,255,0.3)"}`, borderRadius: 5, color: sortMode === "biggest-change" ? "#FF3D9A" : "#7ab4ff", cursor: "pointer", fontWeight: 600, whiteSpace: "nowrap" as const }}
+            >{sortMode === "biggest-change" ? "▲ Biggest Change" : "↓ Worst Value"}</button>
             {canToggleRange && <FtrTimeRangeToggle value={timeScope} onChange={setTimeScope} />}
             <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.4)", fontSize: 18, cursor: "pointer", padding: "0 4px", lineHeight: 1 }}>✕</PopupCloseButton>
           </div>
         </div>
-        <div style={{ overflow: "auto", padding: "12px 16px" }}>
-          <div style={errorRatePersona ? { minWidth: "max-content", display: "grid", gridTemplateColumns: "minmax(120px, 1fr) 150px 70px max-content", columnGap: 8 } : undefined}>
-          {result.isLoading && <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 13 }}>Querying dimension breakdown…</div>}
-          {result.isError && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Query failed: {result.error.message}</div>}
-          {result.isSuccess && rows === null && <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>Drill-down query must return a text displayName and numeric value for each row.</div>}
-          {result.isSuccess && rows?.length === 0 && <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this metric in the selected timeframe.</div>}
-          {errorRatePersona && rows && rows.length > 0 && <>
-            <div style={{ display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", color: "rgba(255,255,255,0.5)", fontSize: 11, paddingBottom: 4 }}>
-              <span>Application</span><span style={{ textAlign: "right" }}>Errors / Session-Min</span><span style={{ textAlign: "right" }} title="Distinct sessions with real-user events in the selected range">Sessions</span><span />
-            </div>
-            {currentSessionCounts?.error && <div role="alert" style={{ gridColumn: "1 / -1", color: "#F87171", fontSize: 12 }}>Session counts unavailable: {currentSessionCounts.error}</div>}
-          </>}
+        <div style={{ overflowY: "auto", flex: 1, padding: "8px 0" }}>
+          {result.isLoading && <div style={{ padding: "24px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13, textAlign: "center" }}>Querying {metric.dimensionConfig?.label?.replace(/^by /i, "") ?? "dimension breakdown"}…</div>}
+          {result.isError && <div role="alert" style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {result.error.message}</div>}
+          {result.isSuccess && rows === null && <div role="alert" style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Drill-down query must return a text displayName and numeric value for each row.</div>}
+          {result.isSuccess && rows?.length === 0 && <div style={{ padding: "20px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this metric in the selected timeframe.</div>}
+          {currentSessionCounts?.error && <div role="alert" style={{ padding: "4px 16px", color: "#F87171", fontSize: 12 }}>Session counts unavailable: {currentSessionCounts.error}</div>}
           {result.isSuccess && rows?.map((row, i) => {
             const errorRow = !!errorFrontend && row.frontend === errorFrontend && row.errorType !== undefined;
             const hostId = isBuiltInRowQuery(metric, "network") && /^HOST-[0-9A-Fa-f]{16}$/.test(row.entityId ?? "") ? row.entityId : undefined;
@@ -1448,12 +1515,38 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
             const conversionCounts = row.numerator !== undefined && row.denominator !== undefined
               ? { converted: row.numerator, sessions: row.denominator }
               : undefined;
+            const delta = row.prevValue != null && row.prevValue > 0
+              ? (row.value - row.prevValue) / row.prevValue * 100
+              : null;
+            const showDelta = delta != null && Math.abs(delta) >= 2;
+            const worsening = delta != null && (higherIsBetterForSort ? delta < -2 : delta > 2);
+            const anomalyPct = delta != null ? (higherIsBetterForSort ? -delta : delta) : null;
+            const borderColor = anomalyPct == null ? "rgba(255,255,255,0.05)"
+              : anomalyPct > 50 ? "#FF3D9A"
+              : anomalyPct > 20 ? "#FFF04D"
+              : anomalyPct > 5  ? "rgba(255,131,43,0.7)"
+              : "rgba(255,255,255,0.05)";
+            const rankColor = i === 0 ? "#FF3D9A" : i < 3 ? "#FFF04D" : "rgba(255,255,255,0.3)";
+            const sessionCount = errorRatePersona
+              ? (currentSessionCounts?.counts?.get(row.displayName) ?? null)
+              : (row.sessions != null ? row.sessions : null);
             return (
-              <div key={i} style={{ display: "grid", gridColumn: errorRatePersona ? "1 / -1" : undefined, gridTemplateColumns: errorRatePersona ? "subgrid" : "minmax(120px, 1fr) 88px minmax(0, 2fr)", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
-                <span style={{ minWidth: 0, fontSize: 13, color: "#C9D8F0", overflowWrap: "anywhere" }}>{row.displayName}</span>
-                <span style={{ fontSize: 13, fontWeight: 700, color: valueColor, textAlign: "right", whiteSpace: "nowrap" }}>{formatValue(row.value)}</span>
-                {errorRatePersona && <span style={{ fontSize: 12, color: "#C9D8F0", textAlign: "right" }}>{currentSessionCounts?.counts ? (currentSessionCounts.counts.get(row.displayName) ?? 0).toLocaleString() : "—"}</span>}
-                <FtrPillGroup settings={ftrPills} singleLine={!!errorRatePersona}>
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px", borderLeft: `3px solid ${borderColor}`, borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
+                <div style={{ width: 20, textAlign: "center", fontSize: 11, color: rankColor, fontWeight: i < 3 ? 700 : 400, flexShrink: 0 }}>{i + 1}</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "#C9D8F0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.displayName}</div>
+                  {sessionCount != null && sessionCount > 0 && (
+                    <div style={{ fontSize: 10, color: "rgba(255,255,255,0.22)", marginTop: 1 }}>{formatCount(sessionCount)} sessions</div>
+                  )}
+                </div>
+                {showDelta && (
+                  <div style={{ fontSize: sortMode === "biggest-change" ? 11 : 10, padding: sortMode === "biggest-change" ? "3px 6px" : "2px 5px", borderRadius: 4, background: worsening ? "rgba(239,68,68,0.15)" : "rgba(16,185,129,0.15)", color: worsening ? "#F87171" : "#34D399", flexShrink: 0, fontWeight: 600 }}>
+                    {worsening ? "▲" : "▼"} {Math.abs(delta!).toFixed(0)}%
+                  </div>
+                )}
+                <span style={{ fontSize: 13, fontWeight: 700, color: valueColor, flexShrink: 0, whiteSpace: "nowrap" }}>{formatValue(row.value)}</span>
+                {metric.drilldownHistoryQuery && <DqlFtrSparkline metric={metric} rowName={row.displayName} from={activeRange.from} to={activeRange.to} execute={execute} />}
+                <FtrPillGroup settings={ftrPills}>
                   <FtrPill id="open" settings={ftrPills}>{linkTemplate ? <FtrLinkButton template={linkTemplate} row={row.displayName} /> : mobile && canDrill
                     ? <button
                       onClick={() => window.open(appendTfToUrl(`${getEnvironmentUrl()}/ui/apps/${errorRow ? "dynatrace.error.inspector/all" : "dynatrace.experience.vitals"}`, buildTfParam(activeRange.from, activeRange.to)), "_blank", "noopener,noreferrer")}
@@ -1478,9 +1571,18 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
               </div>
             );
           })}
-          {!!errorFrontend && result.isSuccess && rows?.some(row => row.frontend !== errorFrontend || row.errorType === undefined) && <div role="alert" style={{ fontSize: 11, color: "#F87171", marginTop: 10 }}>Drill pills are unavailable for rows without a valid frontend and error type.</div>}
-          {isBuiltInRowQuery(metric, "network") && result.isSuccess && rows?.some(row => !/^HOST-[0-9A-Fa-f]{16}$/.test(row.entityId ?? "")) && <div role="alert" style={{ fontSize: 11, color: "#F87171", marginTop: 10 }}>Some rows have no valid host ID; host topology and automatic traffic cannot be scoped for those rows.</div>}
+          {!!errorFrontend && result.isSuccess && rows?.some(row => row.frontend !== errorFrontend || row.errorType === undefined) && <div role="alert" style={{ fontSize: 11, color: "#F87171", margin: "10px 16px" }}>Drill pills are unavailable for rows without a valid frontend and error type.</div>}
+          {isBuiltInRowQuery(metric, "network") && result.isSuccess && rows?.some(row => !/^HOST-[0-9A-Fa-f]{16}$/.test(row.entityId ?? "")) && <div role="alert" style={{ fontSize: 11, color: "#F87171", margin: "10px 16px" }}>Some rows have no valid host ID; host topology and automatic traffic cannot be scoped for those rows.</div>}
+        </div>
+        <div style={{ padding: "10px 16px", borderTop: "1px solid rgba(255,255,255,0.07)" }}>
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.22)", marginBottom: 8, lineHeight: 1.5 }}>
+            % chips compare <strong style={{ color: "rgba(255,255,255,0.4)" }}>current timeframe vs. previous equal-length timeframe</strong> &nbsp;·&nbsp; <span style={{ color: "#F87171" }}>▲</span> worsened &nbsp;·&nbsp; <span style={{ color: "#34D399" }}>▼</span> improved &nbsp;·&nbsp; no chip = stable (&lt;2%) or no prior data &nbsp;·&nbsp; <span style={{ color: "#FF3D9A" }}>left border</span> = anomaly intensity
           </div>
+          {metric.exploreAppPath?.trim() && (
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <ExploreAppLinkButton path={metric.exploreAppPath} from={activeRange.from} to={activeRange.to} />
+            </div>
+          )}
         </div>
       </PopupWindow>
     </div>,

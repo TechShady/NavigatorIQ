@@ -1234,15 +1234,16 @@ export function parseMobileSessionHistory(records: DqlRecord[], startMs?: number
   return values.length >= 2 && values.every((value: number) => Number.isFinite(value) && value >= 0) ? values : null;
 }
 
-export function parseDqlDrilldownRecords(records: DqlRecord[]): { displayName: string; value: number; numerator?: number; denominator?: number; frontend?: string; errorType?: string | null; entityId?: string }[] | null {
+export function parseDqlDrilldownRecords(records: DqlRecord[]): { displayName: string; value: number; numerator?: number; denominator?: number; frontend?: string; errorType?: string | null; entityId?: string; sessions?: number }[] | null {
   const rows = records.map((record) => {
     const rawValue = record.value;
     const value = typeof rawValue === "number" || (typeof rawValue === "string" && rawValue.trim() !== "")
       ? Number(rawValue)
       : NaN;
     if (typeof record.displayName !== "string" || !record.displayName.trim() || !Number.isFinite(value)) return null;
-    const row: { displayName: string; value: number; numerator?: number; denominator?: number; frontend?: string; errorType?: string | null; entityId?: string } = { displayName: record.displayName, value };
+    const row: { displayName: string; value: number; numerator?: number; denominator?: number; frontend?: string; errorType?: string | null; entityId?: string; sessions?: number } = { displayName: record.displayName, value };
     if (typeof record.entityId === "string") row.entityId = record.entityId;
+    if (typeof record.sessions === "number" && Number.isFinite(record.sessions) && record.sessions >= 0) row.sessions = record.sessions;
     if ("numerator" in record || "denominator" in record) {
       const numerator = typeof record.numerator === "number" || (typeof record.numerator === "string" && record.numerator.trim() !== "") ? Number(record.numerator) : NaN;
       const denominator = typeof record.denominator === "number" || (typeof record.denominator === "string" && record.denominator.trim() !== "") ? Number(record.denominator) : NaN;
