@@ -1,7 +1,7 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React from "react";
 import { createPortal } from "react-dom";
-import "./HotnessCalendarPanel.css";
+import { AnalysisWindowControl } from "./AnalysisWindowControl";
 
 // ─── Types & Constants ────────────────────────────────────────────────────────
 
@@ -158,7 +158,7 @@ function analyzeGrid(grid: (number | null)[][]): HeatAnalysis {
 
 // ─── PDF Export ───────────────────────────────────────────────────────────────
 
-function exportHeatmapPdf(grid: (number | null)[][], analysis: HeatAnalysis, appName: string) {
+function exportHeatmapPdf(grid: (number | null)[][], analysis: HeatAnalysis, appName: string, days: number) {
   const ts = new Date().toLocaleString();
   const cellTd = (val: number | null) => {
     const key = getLevel(val);
@@ -183,7 +183,7 @@ function exportHeatmapPdf(grid: (number | null)[][], analysis: HeatAnalysis, app
   table{border-collapse:separate;border-spacing:2px}
 </style></head><body>
 <h1>🗓 Hotness Heatmap — ${appName}</h1>
-<div style="font-size:11px;opacity:0.4;margin-bottom:18px">Generated ${ts} · 7-day view (Sun–Sat, 12am–11pm)</div>
+<div style="font-size:11px;opacity:0.4;margin-bottom:18px">Generated ${ts} · ${days}-day analysis (Sun–Sat, 12am–11pm)</div>
 <table>
   <tr><td style="width:34px"></td>${DAYS.map(d => `<td style="text-align:center;font-size:10px;font-weight:700;padding-bottom:4px;opacity:0.55">${d}</td>`).join("")}</tr>
   ${gridRows}
@@ -219,44 +219,54 @@ function exportHeatmapPdf(grid: (number | null)[][], analysis: HeatAnalysis, app
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, onClose, getRequeryData }: HotnessCalendarPanelProps) {
-  const [scores, setScores]           = React.useState<number[]>(heatScores);
-  const [gridBucketMs, setGridBucketMs] = React.useState(bucketMs);
-  const [loading, setLoading]         = React.useState(true);
-  const [loadError, setLoadError]     = React.useState<string | null>(null);
-  const [hover, setHover]             = React.useState<{ dow: number; hour: number; val: number | null; x: number; y: number } | null>(null);
-  const [filterLevel, setFilterLevel] = React.useState<LevelKey | null>(null);
-  const [showAnalysis, setShowAnalysis] = React.useState(false);
+const CELL_W = 34, CELL_H = 18, GAP = 2, LEFT_PAD = 48;
+
+export function HotnessCalendarPanel({ heatScores: _heatScores, bucketMs: _bucketMs, pos, onDragStart, onClose, getRequeryData }: HotnessCalendarPanelProps) {
+  const [days, setDays]                   = React.useState(30);
+  const [scores, setScores]               = React.useState<number[]>([]);
+  const [gridBucketMs, setGridBucketMs]   = React.useState(3_600_000);
+  const [loading, setLoading]             = React.useState(true);
+  const [loadError, setLoadError]         = React.useState<string | null>(null);
+  const [hover, setHover]                 = React.useState<{ dow: number; hour: number; val: number | null } | null>(null);
+  const [filterLevel, setFilterLevel]     = React.useState<LevelKey | null>(null);
+  const [showAnalysis, setShowAnalysis]   = React.useState(false);
   const [highlightMode, setHighlightMode] = React.useState<HighlightMode>(null);
-  const [panelH, setPanelH] = React.useState(520);
-  const hmResizeRef = React.useRef<{ startY: number; startH: number } | null>(null);
+  const [panelH, setPanelH]               = React.useState(520);
+  const [panelW, setPanelW]               = React.useState(300);
+  const resizeRef = React.useRef<{ startY: number; startH: number; startX: number; startW: number; mode: "v" | "h" | "both" } | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+    getRequeryData(days)
+      .then(data => {
+        if (!active) return;
+        if (data.length > 0) {
+          setScores(data);
+          setGridBucketMs(Math.round((days * 24 * 3600000) / data.length));
+        } else setLoadError("No history returned for the selected window.");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setLoadError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [days]); // eslint-disable-line react-hooks/exhaustive-deps
 
   React.useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (!hmResizeRef.current) return;
-      const dy = e.clientY - hmResizeRef.current.startY;
-      setPanelH(Math.max(350, hmResizeRef.current.startH + dy));
+      if (!resizeRef.current) return;
+      const { mode, startY, startH, startX, startW } = resizeRef.current;
+      if (mode === "v" || mode === "both") setPanelH(Math.max(400, startH + (e.clientY - startY)));
+      if (mode === "h" || mode === "both") setPanelW(Math.max(300, startW + (e.clientX - startX)));
     };
-    const onUp = () => { hmResizeRef.current = null; };
+    const onUp = () => { resizeRef.current = null; };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
   }, []);
-
-  // Always fetch exactly 7 days on mount regardless of selected timeframe
-  React.useEffect(() => {
-    setLoading(true);
-    getRequeryData(7)
-      .then(data => {
-        if (data.length > 0) {
-          setScores(data);
-          // Derive actual bucket duration from data length: 7 days / N points
-          setGridBucketMs(Math.round((7 * 24 * 3600000) / data.length));
-        } else setLoadError("No history returned for the 7-day window.");
-      })
-      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)))
-      .finally(() => setLoading(false));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const grid     = React.useMemo(() => buildGrid(scores, gridBucketMs), [scores, gridBucketMs]);
   const analysis = React.useMemo(() => (showAnalysis || !!highlightMode) ? analyzeGrid(grid) : null, [grid, showAnalysis, highlightMode]);
@@ -286,13 +296,6 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
     if (!showAnalysis) setShowAnalysis(true);
   };
 
-  const panelW = 300;
-  const hoverText = hover
-    ? hover.val !== null
-      ? `${DAYS[hover.dow]} ${fmtHour(hover.hour)} — avg Z-score: ${hover.val.toFixed(2)}σ (${LEVELS.find(level => level.key === getLevel(hover.val))!.label})`
-      : `${DAYS[hover.dow]} ${fmtHour(hover.hour)} — no data`
-    : null;
-
   const content = (
     <PopupWindow style={{
       position: "fixed", left: pos.x, top: pos.y, zIndex: 9001,
@@ -305,16 +308,16 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
       {/* Header */}
       <div onMouseDown={onDragStart} style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 14px 10px", cursor: "grab", borderBottom: "1px solid rgba(255,255,255,0.07)" }}>
         <span style={{ fontSize: 15 }}>📅</span>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 13, fontWeight: 800, color: "#fff" }}>Hotness Heatmap</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 800, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Hotness Heatmap</div>
           <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginTop: 1 }}>
-            {loading ? "Loading 7-day window…" : loadError ? "History unavailable" : "Hour-of-day × Day-of-week · 7-day view"}
+            {loading ? `Loading ${days}-day window…` : loadError ? "History unavailable" : `Hour × day · ${days} days`}
           </div>
         </div>
-        <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 5, alignItems: "center", flexShrink: 0 }}>
           <button
             disabled={loading || !!loadError}
-            onClick={() => exportHeatmapPdf(grid, analysis ?? analyzeGrid(grid), "NavigatorIQ")}
+            onClick={() => exportHeatmapPdf(grid, analysis ?? analyzeGrid(grid), "NavigatorIQ", days)}
             style={{ fontSize: 10, padding: "3px 9px", background: "rgba(69,137,255,0.1)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#4589FF", cursor: "pointer", fontWeight: 600 }}
             title="Export heatmap as PDF"
           >PDF</button>
@@ -329,60 +332,58 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
       </div>
 
       {/* Body */}
-      <div style={{ padding: "13px 14px 12px", overflow: "auto", flex: 1 }} onScroll={() => setHover(null)}>
+      <div style={{ padding: "13px 14px 12px", overflowY: "auto", flex: 1 }}>
+        <AnalysisWindowControl days={days} onChange={setDays} />
         {loading ? (
-          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading 7 days of data…</div>
+          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading {days} days of data…</div>
         ) : loadError ? (
           <div role="alert" style={{ color: "#F87171", padding: 16 }}>Could not load heatmap history: {loadError}</div>
         ) : (
           <>
-            <div className="iq-hotness-grid">
-              <span />
-              {DAYS.map(d => <div key={d} className="iq-hotness-day">{d}</div>)}
-              {HOURS.map(h => (
-                <React.Fragment key={h}>
-                  <div className="iq-hotness-hour">{fmtHour(h)}</div>
-                  {DAYS.map((day, dow) => {
-                    const val = grid[dow][h];
-                    const key = getLevel(val);
-                    const isHov = hover?.dow === dow && hover?.hour === h;
-                    const label = val === null
-                      ? `${day} ${fmtHour(h)} — no data`
-                      : `${day} ${fmtHour(h)} — avg Z-score: ${val.toFixed(2)}σ (${LEVELS.find(level => level.key === key)!.label})`;
-                    return (
-                      <div
-                        key={dow}
-                        className="iq-hotness-cell"
-                        role="img"
-                        aria-label={label}
-                        style={{
-                          background: levelColor(key),
-                          opacity: cellOpacity(key, dow, h),
-                          borderColor: isHov ? "rgba(255,255,255,0.8)" : "transparent",
-                        }}
-                        onMouseEnter={event => {
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          setHover({
-                            dow, hour: h, val,
-                            x: Math.max(8, Math.min(rect.left, window.innerWidth - 288)),
-                            y: rect.bottom + 52 < window.innerHeight ? rect.bottom + 6 : Math.max(8, rect.top - 46),
-                          });
-                        }}
-                        onMouseLeave={() => setHover(null)}
-                      />
-                    );
-                  })}
-                </React.Fragment>
+            {/* Day headers */}
+            <div style={{ display: "flex", marginLeft: LEFT_PAD, marginBottom: 4, gap: GAP, marginTop: 10 }}>
+              {DAYS.map((d, di) => (
+                <div key={d} style={{ width: CELL_W, textAlign: "center", fontSize: 9, color: "rgba(255,255,255,0.4)", fontWeight: 700, opacity: highlightedDays.size > 0 && !highlightedDays.has(di) ? 0.2 : 1 }}>{d}</div>
               ))}
             </div>
-            {hover && hoverText && createPortal(
-              <div className="iq-hotness-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y }}>{hoverText}</div>,
-              document.body
-            )}
 
-            {/* Hover tooltip */}
+            {/* Grid */}
+            {HOURS.map(h => (
+              <div key={h} style={{ display: "flex", alignItems: "center", marginBottom: GAP, gap: GAP }}>
+                <div style={{ width: LEFT_PAD - GAP, textAlign: "right", paddingRight: 6, fontSize: 9, color: "rgba(255,255,255,0.3)", flexShrink: 0, opacity: highlightedHours.size > 0 && !highlightedHours.has(h) ? 0.15 : 1 }}>{fmtHour(h)}</div>
+                {DAYS.map((_, dow) => {
+                  const val = grid[dow][h];
+                  const key = getLevel(val);
+                  const isHov = hover?.dow === dow && hover?.hour === h;
+                  const hl = isCellHighlighted(dow, h);
+                  return (
+                    <div
+                      key={dow}
+                      style={{
+                        width: CELL_W, height: CELL_H, borderRadius: 3,
+                        background: levelColor(key),
+                        opacity: cellOpacity(key, dow, h),
+                        border: isHov ? "1px solid rgba(255,255,255,0.6)" : highlightMode && hl ? "1px solid rgba(255,255,255,0.2)" : "1px solid transparent",
+                        boxSizing: "border-box" as const,
+                        transition: "opacity 0.15s ease",
+                      }}
+                      onMouseEnter={() => setHover({ dow, hour: h, val })}
+                      onMouseLeave={() => setHover(null)}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+
+            {/* Tooltip */}
             <div style={{ height: 22, marginTop: 5, fontSize: 11, color: "rgba(255,255,255,0.5)", textAlign: "center" }}>
-              {hoverText ?? "Hover a cell to see average hotness"}
+              {hover
+                ? (hover.val !== null
+                    ? `${DAYS[hover.dow]} ${fmtHour(hover.hour)} — avg Z-score: ${hover.val.toFixed(2)}σ (${LEVELS.find(l => l.key === getLevel(hover.val))!.label})`
+                    : `${DAYS[hover.dow]} ${fmtHour(hover.hour)} — no data`)
+                : highlightMode
+                  ? `Highlighted: ${highlightMode === "hotzone" ? "Hot Zone hours" : highlightMode === "worstHour" ? "Worst Hour row" : "Worst Day column"} — click card to clear`
+                  : "Hover a cell · click insight cards to highlight sections"}
             </div>
 
             {/* Clickable legend */}
@@ -411,22 +412,70 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
               )}
             </div>
 
+            {/* Heat summary strip — always visible when anomalies exist */}
+            {analysis && !showAnalysis && (analysis.hotCellCount > 0 || analysis.spikeCellCount > 0) && (
+              <div style={{ marginTop: 8, padding: "6px 10px", background: "rgba(255,7,58,0.06)", border: "1px solid rgba(255,7,58,0.15)", borderRadius: 6, fontSize: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" as const }}>
+                <span style={{ color: "#FF3D9A", fontWeight: 700 }}>⚡</span>
+                <span style={{ color: "#FF832B", fontWeight: 600 }}>Worst: {analysis.worstHourText}</span>
+                {analysis.spikeCellCount > 0 && <span style={{ color: "#FF073A", fontWeight: 600 }}>{analysis.spikeCellCount} spike{analysis.spikeCellCount > 1 ? "s" : ""}</span>}
+                {analysis.hotCellCount > 0 && <span style={{ color: "rgba(255,61,154,0.9)" }}>{analysis.hotCellCount} hot cell{analysis.hotCellCount > 1 ? "s" : ""}</span>}
+                {analysis.hotZoneText !== "No significant hot zone detected" && <span style={{ color: "rgba(255,255,255,0.4)" }}>· hot zone {analysis.hotZoneText}</span>}
+                <button type="button" onClick={() => setShowAnalysis(true)} style={{ marginLeft: "auto", fontSize: 9, background: "none", border: "none", color: "rgba(255,255,255,0.4)", cursor: "pointer", padding: 0, textDecoration: "underline" }}>Full analysis ▼</button>
+              </div>
+            )}
+
             {/* Analysis section */}
             {showAnalysis && analysis && (
               <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.07)" }}>
                 {/* KPI strip */}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 7, marginBottom: 12 }}>
-                  <div onClick={() => handleCardClick("hotzone")} style={{ background: highlightMode === "hotzone" ? "rgba(255,7,58,0.18)" : "rgba(255,7,58,0.07)", border: `1px solid ${highlightMode === "hotzone" ? "rgba(255,7,58,0.5)" : "rgba(255,7,58,0.2)"}`, borderRadius: 8, padding: "7px 10px", cursor: "pointer", transition: "all 0.12s ease" }}>
+                  <div
+                    onClick={() => handleCardClick("hotzone")}
+                    title="Click to highlight Hot Zone hours in the heatmap"
+                    style={{
+                      background: highlightMode === "hotzone" ? "rgba(255,7,58,0.18)" : "rgba(255,7,58,0.07)",
+                      border: `1px solid ${highlightMode === "hotzone" ? "rgba(255,7,58,0.6)" : "rgba(255,7,58,0.2)"}`,
+                      borderRadius: 8, padding: "7px 10px", cursor: "pointer",
+                      transform: highlightMode === "hotzone" ? "scale(1.03)" : "scale(1)",
+                      transition: "all 0.15s ease",
+                      boxShadow: highlightMode === "hotzone" ? "0 0 12px rgba(255,7,58,0.3)" : "none",
+                    }}
+                  >
                     <div style={{ fontSize: 9, opacity: 0.5, textTransform: "uppercase" as const, marginBottom: 2, letterSpacing: "0.04em" }}>Hot Zone</div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: "#FF3D9A" }}>{analysis.hotZoneText}</div>
+                    {highlightMode === "hotzone" && <div style={{ fontSize: 8, color: "#FF3D9A", opacity: 0.65, marginTop: 3 }}>● highlighted</div>}
                   </div>
-                  <div onClick={() => handleCardClick("worstHour")} style={{ background: highlightMode === "worstHour" ? "rgba(255,131,43,0.18)" : "rgba(255,131,43,0.07)", border: `1px solid ${highlightMode === "worstHour" ? "rgba(255,131,43,0.5)" : "rgba(255,131,43,0.2)"}`, borderRadius: 8, padding: "7px 10px", cursor: "pointer", transition: "all 0.12s ease" }}>
+                  <div
+                    onClick={() => handleCardClick("worstHour")}
+                    title="Click to highlight the Worst Hour row in the heatmap"
+                    style={{
+                      background: highlightMode === "worstHour" ? "rgba(255,131,43,0.18)" : "rgba(255,131,43,0.07)",
+                      border: `1px solid ${highlightMode === "worstHour" ? "rgba(255,131,43,0.6)" : "rgba(255,131,43,0.2)"}`,
+                      borderRadius: 8, padding: "7px 10px", cursor: "pointer",
+                      transform: highlightMode === "worstHour" ? "scale(1.03)" : "scale(1)",
+                      transition: "all 0.15s ease",
+                      boxShadow: highlightMode === "worstHour" ? "0 0 12px rgba(255,131,43,0.3)" : "none",
+                    }}
+                  >
                     <div style={{ fontSize: 9, opacity: 0.5, textTransform: "uppercase" as const, marginBottom: 2, letterSpacing: "0.04em" }}>Worst Hour</div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: "#FF832B" }}>{analysis.worstHourText}</div>
+                    {highlightMode === "worstHour" && <div style={{ fontSize: 8, color: "#FF832B", opacity: 0.65, marginTop: 3 }}>● highlighted</div>}
                   </div>
-                  <div onClick={() => handleCardClick("worstDay")} style={{ background: highlightMode === "worstDay" ? "rgba(255,240,77,0.18)" : "rgba(255,240,77,0.07)", border: `1px solid ${highlightMode === "worstDay" ? "rgba(255,240,77,0.5)" : "rgba(255,240,77,0.2)"}`, borderRadius: 8, padding: "7px 10px", cursor: "pointer", transition: "all 0.12s ease" }}>
+                  <div
+                    onClick={() => handleCardClick("worstDay")}
+                    title="Click to highlight the Worst Day column in the heatmap"
+                    style={{
+                      background: highlightMode === "worstDay" ? "rgba(255,240,77,0.18)" : "rgba(255,240,77,0.07)",
+                      border: `1px solid ${highlightMode === "worstDay" ? "rgba(255,240,77,0.5)" : "rgba(255,240,77,0.2)"}`,
+                      borderRadius: 8, padding: "7px 10px", cursor: "pointer",
+                      transform: highlightMode === "worstDay" ? "scale(1.03)" : "scale(1)",
+                      transition: "all 0.15s ease",
+                      boxShadow: highlightMode === "worstDay" ? "0 0 12px rgba(255,240,77,0.2)" : "none",
+                    }}
+                  >
                     <div style={{ fontSize: 9, opacity: 0.5, textTransform: "uppercase" as const, marginBottom: 2, letterSpacing: "0.04em" }}>Worst Day</div>
                     <div style={{ fontSize: 11, fontWeight: 700, color: "#FFF04D" }}>{analysis.worstDayText}</div>
+                    {highlightMode === "worstDay" && <div style={{ fontSize: 8, color: "#FFF04D", opacity: 0.65, marginTop: 3 }}>● highlighted</div>}
                   </div>
                 </div>
 
@@ -454,29 +503,27 @@ export function HotnessCalendarPanel({ heatScores, bucketMs, pos, onDragStart, o
           </>
         )}
       </div>
-      {/* Height resize handle */}
+
+      {/* Right-edge horizontal resize */}
+      <div
+        onMouseDown={e => { e.stopPropagation(); resizeRef.current = { startY: e.clientY, startH: panelH, startX: e.clientX, startW: panelW, mode: "h" }; }}
+        style={{ position: "absolute", top: 40, bottom: 20, right: 0, width: 6, cursor: "ew-resize" }}
+      />
+      {/* Corner resize handle (both axes) */}
       <div
         onMouseDown={e => {
           e.stopPropagation();
-          hmResizeRef.current = { startY: e.clientY, startH: panelH };
+          resizeRef.current = { startY: e.clientY, startH: panelH, startX: e.clientX, startW: panelW, mode: "both" };
         }}
         style={{
-          position: "absolute",
-          bottom: 0,
-          right: 0,
-          width: 18,
-          height: 18,
-          cursor: "ns-resize",
-          display: "flex",
-          alignItems: "flex-end",
-          justifyContent: "flex-end",
-          padding: "3px",
-          zIndex: 1,
+          position: "absolute", bottom: 0, right: 0,
+          width: 18, height: 18, cursor: "nwse-resize",
+          display: "flex", alignItems: "flex-end", justifyContent: "flex-end", padding: "3px",
         }}
       >
-        <svg width="10" height="6" viewBox="0 0 10 6" style={{ opacity: 0.3 }}>
-          <line x1="0" y1="2" x2="10" y2="2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-          <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+        <svg width="10" height="10" viewBox="0 0 10 10" style={{ opacity: 0.35 }}>
+          <line x1="2" y1="10" x2="10" y2="2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+          <line x1="5" y1="10" x2="10" y2="5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
         </svg>
       </div>
     </PopupWindow>
