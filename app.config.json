@@ -1,4 +1,4 @@
-﻿{
+{
     "$schema":  "./.dt-app/app.config.schema.json",
     "environmentUrl":  "https://guu84124.apps.dynatrace.com",
     "app":  {

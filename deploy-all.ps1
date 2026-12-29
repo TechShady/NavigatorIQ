@@ -4,8 +4,9 @@ $env:PATH = "$node22bin;$env:PATH"
 # Bump version in both package.json and app.config.json (use node to avoid BOM)
 $next = & node -e @'
 const fs = require('fs');
-const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-const cfg = JSON.parse(fs.readFileSync('app.config.json', 'utf8'));
+const strip = s => s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s;
+const pkg = JSON.parse(strip(fs.readFileSync('package.json', 'utf8')));
+const cfg = JSON.parse(strip(fs.readFileSync('app.config.json', 'utf8')));
 const [maj, min, patch] = pkg.version.split('.').map(Number);
 const next = `${maj}.${min}.${patch + 1}`;
 pkg.version = next;
