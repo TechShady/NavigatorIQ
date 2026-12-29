@@ -1,6 +1,22 @@
 $node22bin = "C:\Users\john.kelly\.fnm\node-versions\v22.23.2\installation"
 $env:PATH = "$node22bin;$env:PATH"
 
+# Bump version in both package.json and app.config.json
+$pkg = Get-Content package.json -Raw | ConvertFrom-Json
+$parts = $pkg.version -split '\.'
+$next = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
+$pkg.version = $next
+$pkg | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding utf8
+$cfg = Get-Content app.config.json -Raw | ConvertFrom-Json
+$cfg.app.version = $next
+$cfg | ConvertTo-Json -Depth 10 | Set-Content app.config.json -Encoding utf8
+Write-Host "Bumped to v$next"
+
+# Commit and push the version bump
+git add package.json app.config.json
+git commit -m "Bump version to $next"
+git push
+
 $tenants = @(
     "https://guu84124.apps.dynatrace.com",
     "https://lfa60087.apps.dynatrace.com",
