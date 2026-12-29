@@ -218,10 +218,14 @@ export function buildEntityBreakdownQuery(metricKey: string, entityField: string
   if (metric?.type === "ratio" && !metric.denominatorKey) throw new Error("A denominator metric is required for a ratio breakdown.");
   const count = ["dt.service.request.failure_count", "dt.service.request.count"].includes(metricKey);
   const key = dimensionMetricKey(metricKey);
+  const isServiceMetric = metricKey.startsWith("dt.service.");
+  const addRequestCount = isServiceMetric && !ratio && !configuredRatio && !count;
   const aggregation = ratio
     ? "failures=sum(dt.service.request.failure_count, scalar:true, default:0), requests=sum(dt.service.request.count, scalar:true)"
     : configuredRatio
     ? `failures=${metric.aggregation}(${dimensionMetricKey(metric.metricKey)}, scalar:true), requests=${metric.aggregation}(${dimensionMetricKey(configuredRatio)}, scalar:true)`
+    : addRequestCount
+    ? `val=${metric?.aggregation ?? (count ? "sum" : "avg")}(${key}, scalar:true), requests=sum(dt.service.request.count, scalar:true, default:0)`
     : `val=${metric?.aggregation ?? (count ? "sum" : "avg")}(${key}, scalar:true)`;
   const value = ratio || configuredRatio ? "if(requests > 0, failures * 100.0 / requests)" : scale === 1 ? "val" : `val * ${scale}`;
   const isRatio = ratio || configuredRatio;
@@ -231,7 +235,7 @@ export function buildEntityBreakdownQuery(metricKey: string, entityField: string
 | filter isNotNull(avg)
 | sort ${isRatio ? "failures" : "avg"} desc
 | limit 10
-| fields entityId=${field === entityDimension ? `toString(${field})` : '""'}, dimensionValue=toString(${field}), displayName=${name}, avg${isRatio ? ", requests" : ""}`;
+| fields entityId=${field === entityDimension ? `toString(${field})` : '""'}, dimensionValue=toString(${field}), displayName=${name}, avg${isRatio || addRequestCount ? ", requests" : ""}`;
 }
 
 export function buildMetricDimensionQuery(metric: HeatMetricConfig, rowField: string, rowValue: string, chartField: string, from: string, to: string, scale: number): string {
