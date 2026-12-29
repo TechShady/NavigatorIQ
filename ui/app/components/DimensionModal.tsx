@@ -5,6 +5,7 @@ import { escapeHtml } from "./escapeHtml";
 import { formatObservedConversionValue } from "../conversionValue";
 import { AnalysisWindowControl } from "./AnalysisWindowControl";
 import { formatQueryError } from "./HistoryChunkRetry";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 export interface DimSlice { name: string; value: number; avg?: number; unit?: string; numerator?: number; denominator?: number; estimatedValue?: number; estimatedValueCurrency?: string; }
 
@@ -284,7 +285,7 @@ export function DimensionModal({ label, color, onClose, fetchGeo, fetchBrowser, 
 
       <div style={{ ...(dmSizeH > 0 ? { flex: 1, overflowY: "auto" } : {}) }}>
         {loading ? (
-          <div style={{ textAlign: "center", padding: "48px 0", opacity: 0.45, fontSize: 13 }}>Loading dimension data&hellip;</div>
+          <LoadingSpinner message="Loading dimension data…" />
         ) : error ? (
           <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>{error}</div>
         ) : (

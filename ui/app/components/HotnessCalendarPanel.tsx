@@ -2,6 +2,7 @@ import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React from "react";
 import { createPortal } from "react-dom";
 import { AnalysisWindowControl } from "./AnalysisWindowControl";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 // ─── Types & Constants ────────────────────────────────────────────────────────
 
@@ -335,7 +336,7 @@ export function HotnessCalendarPanel({ heatScores: _heatScores, bucketMs: _bucke
       <div style={{ padding: "13px 14px 12px", overflowY: "auto", flex: 1 }}>
         <AnalysisWindowControl days={days} onChange={setDays} />
         {loading ? (
-          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading {days} days of data…</div>
+          <LoadingSpinner message={`Loading ${days} days of data…`} />
         ) : loadError ? (
           <div role="alert" style={{ color: "#F87171", padding: 16 }}>Could not load heatmap history: {loadError}</div>
         ) : (

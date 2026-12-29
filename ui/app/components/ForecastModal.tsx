@@ -1,5 +1,6 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
+import { LoadingSpinner } from "./LoadingSpinner";
 import { escapeHtml } from "./escapeHtml";
 import { prepareForecastHistory } from "./forecastHistory";
 
@@ -690,7 +691,7 @@ export function ForecastModal({ label, sparkline, color = "#4589FF", maxValue, v
         </div>}
         {!isRequerying && historicalData.length < 2 && <div role="alert" style={{ fontSize: 12, color: "#FF9040", marginBottom: 6 }}>Not enough historical data to forecast. Reduce the bucket offset or choose a longer analysis period.</div>}
         <div style={{ position: "relative" }}>
-          {isRequerying && <div style={{ position: "absolute", inset: 0, background: "rgba(20,24,46,0.7)", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, zIndex: 2 }}><span style={{ fontSize: 13, color: "rgba(255,255,255,0.7)" }}>Loading data…</span></div>}
+          {isRequerying && <div style={{ position: "absolute", inset: 0, background: "rgba(20,24,46,0.7)", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, zIndex: 2 }}><LoadingSpinner message="Loading forecast data…" size="sm" /></div>}
           <svg width={W} height={H} style={{ display: "block", cursor: "crosshair" }} onMouseMove={handleMouseMove} onMouseLeave={() => setHoverIdx(null)}>
             {yTicks.map((t, i) => (<g key={i}><line x1={MARGIN.left} y1={t.y} x2={W - MARGIN.right} y2={t.y} stroke="rgba(128,128,128,0.15)" strokeWidth={1} /><text x={MARGIN.left - 8} y={t.y + 4} textAnchor="end" fill="rgba(255,255,255,0.6)" fontSize={11}>{formatAxisValue(t.value, valueSuffix)}</text></g>))}
             {timeLabels.map((l, i) => (<text key={i} x={l.x} y={H - MARGIN.bottom + 20} textAnchor="middle" fill="rgba(255,255,255,0.6)" fontSize={10}>{l.text}</text>))}

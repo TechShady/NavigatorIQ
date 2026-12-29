@@ -8,6 +8,7 @@ import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import { getDqlDimensions, getDqlHistory, usesMobileSessionRows } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
 import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { LoadingSpinner } from "./LoadingSpinner";
 import { withNoScanLimit } from "./DqlDrillData";
 import type { DqlDrillContext } from "./DqlDrillData";
 import { summarizeDrillHistory } from "../drillHistory";
@@ -100,7 +101,7 @@ function MobileSessionData({ type, frontend, errorType, from, to }: { type: Mobi
 
 function MobileSessionQuery({ type, query, startMs, end, isError }: { type: MobileSessionDrill; query: string; startMs?: number; end?: string; isError: boolean }) {
   const result = useDql<Record<string, unknown>>({ query });
-  if (result.isLoading) return <div>Loading {isError ? "error" : "session"} data...</div>;
+  if (result.isLoading) return <LoadingSpinner message={`Loading ${isError ? "error" : "session"} data…`} size="sm" padding={16} />;
   if (result.isError) return <div role="alert" style={{ color: "#F87171" }}>Query failed: {result.error.message}</div>;
   if (!result.isSuccess) return null;
   const records = result.data?.records ?? [];
@@ -189,7 +190,7 @@ function DrillSegments({ context }: { context: DqlDrillContext }) {
     return top ? `${top.name}: ${makeMetricFmt(top.avg === undefined ? context.metric.drilldownDimensionDisplayUnit ?? context.metric.displayUnit : "pct")(top.avg ?? top.value)}${top.denominator != null ? ` across ${top.denominator.toLocaleString()} sessions` : ""}${estimate ? ` · estimated converted value ${formatObservedConversionValue(estimate)}` : ""}` : "No nonzero values reported";
   }
   if (error) return <Finding title="Segment data unavailable">{error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</Finding>;
-  if (!result) return <Finding title="Selected timeframe segments">Loading…</Finding>;
+  if (!result) return <Finding title="Selected timeframe segments"><LoadingSpinner message="Loading segment data…" size="sm" padding={8} /></Finding>;
   try {
     return <Finding title="Leading segments in the selected timeframe">
       {context.metric.drilldownDimensionFirstLabel ?? "Country"}: {segment("country")}<br />
@@ -223,7 +224,7 @@ function DetailedHistory({ type, context, personaLabel, days }: { type: MobileSe
     return () => { active = false; };
   }, [context, execute, days, noScanLimit]);
   if (error) return <div role="alert">{error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>;
-  if (!history) return <div role="status">Loading hourly history…</div>;
+  if (!history) return <LoadingSpinner message="Loading hourly history…" size="sm" padding={16} />;
   const { values, startMs, endMs, bucketMs } = history;
   const stats = summarizeDrillHistory(values);
   const fmt = makeDqlMetricFmt(context.metric);

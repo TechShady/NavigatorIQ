@@ -8,6 +8,7 @@ import { withNoScanLimit } from "./DqlDrillData";
 import type { ImpactTarget, ImpactTopology, ImpactHopTrends } from "./ImpactData";
 import type { ImpactGraphModel } from "../impactGraph";
 import type { ServiceCallEvidence, ServiceTrafficEvidence } from "../impactAnalysis";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 const hopColors = ["#F59E0B", "#3B82F6", "#34D399", "#EC4899", "#A78BFA", "#F97316", "#22D3EE", "#FB7185"] as const;
 const panelStyle: React.CSSProperties = {
@@ -272,7 +273,7 @@ function HopTrendCharts({ rootId, topology, graph, trends, loading, error, onSca
   return <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
     <div style={panelStyle}>
       <PanelTitle detail="Service metrics are grouped by shortest hop. Request totals sum service-level requests and may count a request again at another service.">Per-hop trends</PanelTitle>
-      {loading && <div role="status">Loading request and trace trend series…</div>}
+      {loading && <LoadingSpinner message="Loading request and trace trend series…" size="sm" padding={16} />}
       {error && <div role="alert" style={{ color: "#FCA5A5" }}>Trend query failed: {error}{onScanLimitRetry && <button type="button" onClick={onScanLimitRetry} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
       {!loading && !error && !trends && <div>No representative service entities are available for trend queries.</div>}
       {!loading && trends?.traffic.status === "error" && <div role="alert" style={{ color: "#FCA5A5" }}>{trends.traffic.reason}</div>}

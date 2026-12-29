@@ -18,6 +18,7 @@ import type { DeepDiveCandidate } from "./DeepDivePanel";
 import { historySupportsRanking, investigationKey, rankInvestigations } from "../investigateNext";
 import { useWatchpoints } from "./WatchpointContext";
 import { WatchpointsOverview } from "./WatchpointViews";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 interface HealthReading { score: number; ts: number; }
 
@@ -404,8 +405,8 @@ function BucketDiagPanel({
       })()}
       {/* Top contributors across metrics */}
       {contributorsLoading && (
-        <div style={{ padding: "10px 16px", borderTop: "1px solid rgba(255,255,255,0.06)", fontSize: 11, color: "rgba(255,255,255,0.3)" }}>
-          Analyzing top contributors…
+        <div style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+          <LoadingSpinner message="Analyzing top contributors…" size="sm" padding={16} />
         </div>
       )}
       {!contributorsLoading && contributors && contributors.length > 0 && (
@@ -635,7 +636,7 @@ function ClickableHeatStrip({
       </div>
 
       {/* Bars — marker zone (16px) sits above bar area so spikes never overlap markers */}
-      <style>{`@keyframes heatbar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }`}</style>
+      <style>{`@keyframes heatbar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } } @keyframes hotBarGrow { from { transform: scaleY(0); } to { transform: scaleY(1); } }`}</style>
       <div style={{ position: "relative" }}>
         {/* Selection overlay box — positioned using measured pixel coords from the DOM */}
         {hasActiveRange && overlayPos && (
@@ -658,6 +659,7 @@ function ClickableHeatStrip({
         {/* Flex bar container — barsRef attached so useLayoutEffect can measure column positions */}
         <div
           ref={barsRef}
+          key={scores.length + '|' + maxZ.toFixed(1)}
           style={{ display: "flex", alignItems: "stretch", gap: 1.5, height: 196, background: "rgba(255,255,255,0.03)", borderRadius: 6, padding: "4px 4px", cursor: isRange ? "col-resize" : "pointer", userSelect: "none" }}
           onMouseLeave={() => { if (dragStart !== null) setDragEnd(dragEnd); }}
         >
@@ -718,7 +720,7 @@ function ClickableHeatStrip({
                       outline: sel ? `2px solid ${barColor(z)}` : "none",
                       outlineOffset: 1,
                       transformOrigin: "bottom",
-                      animation: flashing ? "heatbar-grow 0.55s cubic-bezier(0.34,1.56,0.64,1)" : undefined,
+                      animation: flashing ? "heatbar-grow 0.55s cubic-bezier(0.34,1.56,0.64,1)" : `hotBarGrow 0.15s ease-out ${i * 12}ms both`,
                     }}
                   />
                 </div>
@@ -1493,13 +1495,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   }, [assessment.heatScores, getHotnessHistory]);
 
   if (isLoading) {
-    return (
-      <div style={{ padding: 32, textAlign: "center" }}>
-        <div style={{ fontSize: 28, marginBottom: 12, animation: "iq-spin 1.5s linear infinite", display: "inline-block" }}>{String.fromCharCode(10227)}</div>
-        <div style={{ fontSize: 14, color: "rgba(255,255,255,0.5)" }}>Running assessment queries{String.fromCharCode(8230)}</div>
-        <style>{`@keyframes iq-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
-      </div>
-    );
+    return <LoadingSpinner message="Running assessment queries…" size="lg" />;
   }
 
   if (!assessment.dataAvailable) {

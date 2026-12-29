@@ -15,6 +15,7 @@ import { PopupCloseButton, PopupWindow } from "./PopupWindow";
 import { ImpactHopAnalysis } from "./ImpactHopAnalysis";
 import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
 import { makeDqlMetricFmt } from "../queries";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 const priorityColors = { critical: "#F87171", warning: "#FBBF24", normal: "#34D399", unrated: "#94A3B8" } as const;
 const hopColors = ["#F59E0B", "#3B82F6", "#34D399", "#EC4899", "#A78BFA", "#F97316"] as const;
@@ -353,7 +354,7 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
               : <div>Priority is based on this metric's configured warning and critical thresholds; user/entity counts and revenue evidence are shown separately below.</div>}
           </Card>
 
-          {loading && <div role="status">Loading impact evidence…</div>}
+          {loading && <LoadingSpinner message="Loading impact evidence…" size="sm" padding={16} />}
           {error && <div role="alert" style={{ color: "#FCA5A5" }}>Impact analysis failed: {error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 12, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
           {data && <>
             {context.conversionCounts && <CohortCard target={context} data={data} aovMetric={aovMetric} />}

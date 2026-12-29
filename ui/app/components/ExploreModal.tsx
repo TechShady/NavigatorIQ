@@ -1,4 +1,5 @@
 import { PopupWindow, PopupCloseButton, PopupStatusWindow } from "./PopupWindow";
+import { LoadingSpinner } from "./LoadingSpinner";
 import React, { useEffect, useState, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
@@ -598,7 +599,7 @@ function EntityDiagnoseSegments({ fetchGeo, fetchBrowser, first, second }: {
   };
   return <div style={{ padding: "10px 12px", background: "rgba(255,255,255,0.04)", borderRadius: 8 }}>
     <strong>Selected-range dimensions</strong>
-    {error ? <div role="alert">{error}</div> : !result ? <div>Loading…</div> : <div>{first}: {leading(result[0])}<br />{second}: {leading(result[1])}</div>}
+    {error ? <div role="alert">{error}</div> : !result ? <LoadingSpinner message="Loading dimension data…" size="sm" padding={8} /> : <div>{first}: {leading(result[0])}<br />{second}: {leading(result[1])}</div>}
   </div>;
 }
 
@@ -1505,7 +1506,7 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
           </div>
         </div>
         <div style={{ overflowY: "auto", flex: 1, padding: "8px 0" }}>
-          {result.isLoading && <div style={{ padding: "24px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13, textAlign: "center" }}>Querying {metric.dimensionConfig?.label?.replace(/^by /i, "") ?? "dimension breakdown"}…</div>}
+          {result.isLoading && <LoadingSpinner message={`Querying ${metric.dimensionConfig?.label?.replace(/^by /i, "") ?? "dimension breakdown"}…`} size="sm" padding={16} />}
           {result.isError && <div role="alert" style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {result.error.message}</div>}
           {result.isSuccess && rows === null && <div role="alert" style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Drill-down query must return a text displayName and numeric value for each row.</div>}
           {result.isSuccess && rows?.length === 0 && <div style={{ padding: "20px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this metric in the selected timeframe.</div>}
@@ -2002,7 +2003,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       {activeChip?.type === "forecast" && chipRow && (
         sparklineLoading ? createPortal(
           <div style={{ position: "fixed", inset: 0, zIndex: 100011, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px", color: "rgba(255,255,255,0.6)", fontSize: 14 }} onClose={() => setActiveChip(null)}>Loading forecast data…</PopupStatusWindow>
+            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px" }} onClose={() => setActiveChip(null)}><LoadingSpinner message="Loading forecast data…" /></PopupStatusWindow>
           </div>,
           document.body
         ) : sparklineError ? createPortal(
@@ -2029,7 +2030,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       {activeChip?.type === "diagnose" && chipRow && (
         sparklineLoading ? createPortal(
           <div style={{ position: "fixed", inset: 0, zIndex: 100011, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px", color: "rgba(255,255,255,0.6)", fontSize: 14 }} onClose={() => setActiveChip(null)}>Running diagnostics…</PopupStatusWindow>
+            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px" }} onClose={() => setActiveChip(null)}><LoadingSpinner message="Running diagnostics…" /></PopupStatusWindow>
           </div>,
           document.body
         ) : sparklineError ? createPortal(
@@ -2066,7 +2067,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       {activeChip?.type === "baseline" && chipRow && (
         sparklineLoading ? createPortal(
           <div style={{ position: "fixed", inset: 0, zIndex: 100011, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px", color: "rgba(255,255,255,0.6)", fontSize: 14 }} onClose={() => setActiveChip(null)}>Loading data…</PopupStatusWindow>
+            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px" }} onClose={() => setActiveChip(null)}><LoadingSpinner message="Loading data…" /></PopupStatusWindow>
           </div>,
           document.body
         ) : sparklineError ? createPortal(
@@ -2153,7 +2154,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
       {activeChip?.type === "anomaly" && chipRow && (
         sparklineLoading ? createPortal(
           <div style={{ position: "fixed", inset: 0, zIndex: 100011, background: "rgba(0,0,0,0.6)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px", color: "rgba(255,255,255,0.6)", fontSize: 14 }} onClose={() => setActiveChip(null)}>Analyzing anomalies…</PopupStatusWindow>
+            <PopupStatusWindow style={{ background: "#1A1D23", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 10, padding: "24px 32px" }} onClose={() => setActiveChip(null)}><LoadingSpinner message="Analyzing anomalies…" /></PopupStatusWindow>
           </div>,
           document.body
         ) : sparklineError ? createPortal(

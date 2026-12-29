@@ -7,6 +7,7 @@ import type { SimulationContext, SimulationHistory } from "./SimulationData";
 import { PopupCloseButton, PopupWindow } from "./PopupWindow";
 import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
 import { withNoScanLimit } from "./DqlDrillData";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 const card: React.CSSProperties = { background: "rgba(255,255,255,0.045)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 9, padding: 14 };
 const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -160,10 +161,10 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
         <div style={card}>
           <strong>Traffic signal:</strong> {history?.trafficLabel ?? automaticTraffic(context) ?? "Not configured"}
         </div>
-        {loading && <div role="status" aria-live="polite" style={{ ...card, minHeight: 150, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", gap: 12, borderColor: "rgba(167,139,250,.5)" }}>
-          <div className="iq-simulation-spinner" aria-hidden="true" />
-          <strong style={{ color: "#e5dcff", fontSize: 16 }}>Loading aligned hourly history…</strong>
-          <span style={{ color: "#a9bad4" }}>Loading metric and traffic history in bounded chunks for the selected row. Scan-limited chunks are retried in smaller windows; larger histories and retries may take longer.</span>
+        {loading && <div role="status" aria-live="polite" style={{ ...card, minHeight: 150, borderColor: "rgba(167,139,250,.5)" }}>
+          <LoadingSpinner
+            message={<><strong style={{ color: "#e5dcff", display: "block", marginBottom: 6 }}>Loading aligned hourly history…</strong><span style={{ color: "#a9bad4" }}>Loading metric and traffic history in bounded chunks. Scan-limited chunks are retried in smaller windows; larger histories may take longer.</span></>}
+          />
         </div>}
         {error && <div role="alert" style={{ color: "#fca5a5" }}>{error}{scanLimitHit && <button type="button" onClick={() => { setError(""); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 12, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
         {history && result && <div ref={reportRef} style={{ display: "grid", gap: 14 }}>

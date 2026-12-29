@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useWatchpoints } from "./WatchpointContext";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 const button: React.CSSProperties = { background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.4)", borderRadius: 6, color: "#a9ceff", padding: "5px 10px", cursor: "pointer", fontSize: 13 };
 const pct = (value: number | null) => value === null ? "unavailable" : `${(value * 100).toFixed(1)}%`;
@@ -11,7 +12,7 @@ export function WatchpointsOverview({ appName = "", headless = false }: { appNam
   if (!context.loading && !context.error && !items.length) return null;
   return <section style={headless ? { color: "#e8eeff" } : { padding: 16, marginBottom: 16, border: "1px solid rgba(69,137,255,0.35)", borderRadius: 8, color: "#e8eeff" }}>
     {!headless && <><strong>Saved watchpoints</strong><div style={{ fontSize: 12, marginTop: 4 }}>Evaluated on app open or refresh using new data only, up to the latest 30 days. No alerts are created.</div></>}
-    {context.loading && <div role="status">Loading watchpoints…</div>}
+    {context.loading && <LoadingSpinner message="Loading watchpoints…" size="sm" padding={8} />}
     {context.error && <div role="alert">{context.error}</div>}
     {items.map(item => {
       const evaluation = context.evaluations[item.id];
@@ -20,7 +21,7 @@ export function WatchpointsOverview({ appName = "", headless = false }: { appNam
         {appName && <div style={{ fontSize: 12 }}>Saved application filters: primary {item.primary.appScope || "none (may be environment-wide)"} · indicator {item.indicator.appScope || "none (may be environment-wide)"}</div>}
         <div style={{ fontSize: 12 }}>Primary scope: {item.primaryScope} · Indicator scope: {item.indicatorScope}</div>
         <div style={{ fontSize: 12 }}>Historical holdout: {pct(item.historicalPrecision)} precision, {pct(item.historicalRecall)} recall, {item.historicalLift.toFixed(2)}× lift.</div>
-        {!evaluation || evaluation.status === "loading" ? <div role="status">Evaluating new data…</div>
+        {!evaluation || evaluation.status === "loading" ? <LoadingSpinner message="Evaluating new data…" size="sm" padding={6} />
           : evaluation.status === "error" ? <div role="alert">Evaluation unavailable: {evaluation.message}</div>
             : <div>
               <strong>{evaluation.result.status === "holding" ? "Holding" : evaluation.result.status === "weakening" ? "Weakening" : "Insufficient new data"}</strong>
@@ -63,7 +64,7 @@ export function ManageWatchpoints() {
   return <div style={{ color: "#e8eeff" }}>
     <h3>Saved watchpoints</h3>
     <p>These are personal and include all personas. Select the watchpoints to delete; unselected watchpoints are kept. Deletion is saved immediately and does not create or remove alerts.</p>
-    {context.loading && <div role="status">Loading watchpoints…</div>}
+    {context.loading && <LoadingSpinner message="Loading watchpoints…" size="sm" padding={8} />}
     {context.error && <div role="alert">{context.error}</div>}
     {!context.loading && !context.error && !context.items.length && <div>No saved watchpoints.</div>}
     {context.items.map(item => <label key={item.id} style={{ display: "flex", gap: 10, padding: 10, marginBottom: 6, background: "rgba(255,255,255,0.04)", borderRadius: 6 }}>

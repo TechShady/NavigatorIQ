@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { escapeHtml } from "./escapeHtml";
 import { AnalysisWindowControl } from "./AnalysisWindowControl";
 import { formatQueryError, isScanLimitError } from "./HistoryChunkRetry";
+import { LoadingSpinner } from "./LoadingSpinner";
 
 // ─── Types & Constants ────────────────────────────────────────────────────────
 
@@ -380,7 +381,7 @@ export function KpiHeatmapPanel({ label, color = "#4589FF", pos, onDragStart, on
       <div style={{ padding: "13px 14px 12px", overflowY: "auto", flex: 1 }}>
         <AnalysisWindowControl days={days} onChange={setDays} />
         {loading ? (
-          <div style={{ textAlign: "center", color: "rgba(255,255,255,0.4)", padding: 32, fontSize: 13 }}>Loading {days} days of data…</div>
+          <LoadingSpinner message={`Loading ${days} days of data…`} />
         ) : error ? (
           <div>
             <div role="alert" style={{ color: "#F87171", fontSize: 12 }}>{error}</div>
