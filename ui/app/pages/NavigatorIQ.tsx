@@ -583,38 +583,28 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
     }
   }, [forecastRequeryType, forecastSparkline, forecastMetric, segments, executeDetail]);
 
-  // ─── Hotness historical query (for Forecast panel "Analyze" slider) ────
+  // ─── Hotness historical query (for Heatmap / Forecast panel "Analyze" slider) ────
+  // Always uses absolute timestamps so the result is independent of the app's selected timeframe.
+  // fetchDeepDiveSeriesRange handles all metric types (standard timeseries + custom dqlQuery).
   const getHotnessHistory = useCallback(async (days: number): Promise<number[]> => {
-    if (appName) {
-      const bucketMs = 3600000;
-      const endMs = Math.floor(Date.now() / bucketMs) * bucketMs;
-      const result = await fetchDeepDiveSeriesRange(heatMetrics, undefined, endMs - days * 86400000, endMs, bucketMs, false, 1400, undefined, false, executeDetail);
-      if (result.errors.length) throw new Error(result.errors.join("; "));
-      if (result.series.length !== heatMetrics.length || result.series.some(series => series.values.some(value => value === null))) {
-        throw new Error("Complete application-scoped history is unavailable.");
-      }
-      const timelines = result.series.map((series, index) => parseMetricTimeline(series.values.filter((value): value is number => value !== null), heatMetrics[index].displayUnit));
-      const inverted = heatMetrics.map(metric => metric.warningThreshold !== undefined && metric.criticalThreshold !== undefined && metric.warningThreshold > metric.criticalThreshold);
-      return computeHeat(timelines.map((timeline, index) => inverted[index] ? timeline.map(value => -value) : timeline),
-        (index, bucketIndex) => !inverted[index] || heatMetrics[index].warningThreshold === undefined || timelines[index][bucketIndex] <= heatMetrics[index].warningThreshold!);
-    }
     if (heatMetrics.length === 0) return assessment.heatScores;
-    const from = `now()-${days}d`;
-    const to = "now()";
-    const q = buildCustomHeatQuery(heatMetrics, from, to, "1h");
-    try {
-      const res = await queryExecutionClient.queryExecute({ body: { query: q, requestTimeoutMilliseconds: 60000, ...(segments.length ? { filterSegments: segments } : {}) } });
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const records = (res.result as any)?.records ?? [];
-      const metrics = parseCustomHeat(records, heatMetrics);
-      const timelines = metrics.filter((m) => m.timeline.length > 1).map((m) => m.timeline);
-      if (timelines.length === 0) return assessment.heatScores;
-      return computeHeat(timelines);
-    } catch (error) {
-      if (segments.length) throw error;
-      return assessment.heatScores;
-    }
-  }, [heatMetrics, assessment.heatScores, appName, segments, executeDetail]); // eslint-disable-line react-hooks/exhaustive-deps
+    const bucketMs = 3600000;
+    const endMs = Math.floor(Date.now() / bucketMs) * bucketMs;
+    const result = await fetchDeepDiveSeriesRange(heatMetrics, undefined, endMs - days * 86400000, endMs, bucketMs, false, 1400, undefined, false, executeDetail);
+    if (result.errors.length) throw new Error(result.errors.join("; "));
+    if (result.series.length === 0) throw new Error("No history data returned for the selected window.");
+    // Replace nulls with 0 so sparse hours don't block the heatmap from rendering.
+    const timelines = result.series.map((series, index) =>
+      parseMetricTimeline(series.values.map(v => v ?? 0), heatMetrics[index].displayUnit)
+    );
+    const inverted = heatMetrics.map(metric =>
+      metric.warningThreshold !== undefined && metric.criticalThreshold !== undefined && metric.warningThreshold > metric.criticalThreshold
+    );
+    return computeHeat(
+      timelines.map((timeline, index) => inverted[index] ? timeline.map(value => -value) : timeline),
+      (index, bucketIndex) => !inverted[index] || heatMetrics[index].warningThreshold === undefined || timelines[index][bucketIndex] <= heatMetrics[index].warningThreshold!
+    );
+  }, [heatMetrics, assessment.heatScores, segments, executeDetail]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Persona picker ─────────────────────────────────────────────────────
   const handlePersonaApply = useCallback((p: PersonaId) => {
