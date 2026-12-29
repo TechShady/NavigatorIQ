@@ -1,15 +1,19 @@
 $node22bin = "C:\Users\john.kelly\.fnm\node-versions\v22.23.2\installation"
 $env:PATH = "$node22bin;$env:PATH"
 
-# Bump version in both package.json and app.config.json
-$pkg = Get-Content package.json -Raw | ConvertFrom-Json
-$parts = $pkg.version -split '\.'
-$next = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
-$pkg.version = $next
-$pkg | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding utf8
-$cfg = Get-Content app.config.json -Raw | ConvertFrom-Json
-$cfg.app.version = $next
-$cfg | ConvertTo-Json -Depth 10 | Set-Content app.config.json -Encoding utf8
+# Bump version in both package.json and app.config.json (use node to avoid BOM)
+$next = & node -e @'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const cfg = JSON.parse(fs.readFileSync('app.config.json', 'utf8'));
+const [maj, min, patch] = pkg.version.split('.').map(Number);
+const next = `${maj}.${min}.${patch + 1}`;
+pkg.version = next;
+cfg.app.version = next;
+fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+fs.writeFileSync('app.config.json', JSON.stringify(cfg, null, 2) + '\n');
+console.log(next);
+'@
 Write-Host "Bumped to v$next"
 
 # Commit and push the version bump
