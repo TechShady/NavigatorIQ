@@ -7,7 +7,8 @@ $tenants = @(
     "https://yew24085.apps.dynatrace.com",
     "https://jeq40225.apps.dynatrace.com",
     "https://rer30726.apps.dynatrace.com",
-    "https://mtb.apps.dynatrace.com"
+    "https://mtb.apps.dynatrace.com",
+    "https://nfs71728.apps.dynatrace.com"
 )
 
 Write-Host "Building app..."
