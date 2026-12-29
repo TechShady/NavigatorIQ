@@ -18,6 +18,15 @@ import { makeDqlMetricFmt } from "../queries";
 import { LoadingSpinner } from "./LoadingSpinner";
 
 const priorityColors = { critical: "#F87171", warning: "#FBBF24", normal: "#34D399", unrated: "#94A3B8" } as const;
+const SCAN_LIMIT_RE = /\b(?:execution|query) was stopped after\b.{0,200}\bscanned\b/i;
+function isScanLimitReason(reason: string): boolean { return SCAN_LIMIT_RE.test(reason); }
+function hasScanLimitInData(data: ImpactData): boolean {
+  const fields: { status: string; reason?: string }[] = [
+    data.topology, data.processes, data.serviceTraffic, data.serviceCalls, data.sessions, data.mobile, data.cohorts,
+    ...(data.databaseServices ? [data.databaseServices] : []),
+  ];
+  return fields.some(f => f.status === "error" && isScanLimitReason(f.reason ?? ""));
+}
 const hopColors = ["#F59E0B", "#3B82F6", "#34D399", "#EC4899", "#A78BFA", "#F97316"] as const;
 
 function colorForHop(depth: number): string {
@@ -26,7 +35,10 @@ function colorForHop(depth: number): string {
 
 function evidence<T>(item: ImpactEvidence<T>, render: (data: T, note?: string) => React.ReactNode, unavailableText: string) {
   if (item.status === "available") return <>{render(item.data, item.note)}</>;
-  if (item.status === "error") return <div role="alert" style={{ color: "#FCA5A5" }}>{item.reason}</div>;
+  if (item.status === "error") {
+    if (isScanLimitReason(item.reason)) return <div role="alert" style={{ color: "#FBBF24" }}>Scan limit reached — use the <strong>Retry without scan limit</strong> button above to fetch this data without a cap.</div>;
+    return <div role="alert" style={{ color: "#FCA5A5" }}>{item.reason}</div>;
+  }
   return <div>{item.reason || unavailableText}</div>;
 }
 
@@ -272,8 +284,11 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
     setScanLimitHit(false);
     setLoading(true);
     const executor = noScanLimit ? withNoScanLimit(execute) : execute;
-    fetchImpactData({ ...contextRef.current, databaseServiceId }, maxHops, executor).then(result => { if (active) setData(result); })
-      .catch(reason => {
+    fetchImpactData({ ...contextRef.current, databaseServiceId }, maxHops, executor).then(result => {
+      if (!active) return;
+      setData(result);
+      if (!noScanLimit && hasScanLimitInData(result)) setScanLimitHit(true);
+    }).catch(reason => {
         if (active) {
           setError(formatQueryError(reason));
           if (isScanLimitError(reason) && !noScanLimit) setScanLimitHit(true);
@@ -355,7 +370,13 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
           </Card>
 
           {loading && <LoadingSpinner message="Loading impact evidence…" size="sm" padding={16} />}
-          {error && <div role="alert" style={{ color: "#FCA5A5" }}>Impact analysis failed: {error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 12, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
+          {error && <div role="alert" style={{ color: "#FCA5A5" }}>Impact analysis failed: {error}</div>}
+          {!loading && scanLimitHit && !noScanLimit && (
+            <div role="alert" style={{ padding: "10px 13px", background: "rgba(255,167,38,0.1)", border: "1px solid rgba(255,167,38,0.45)", borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <span style={{ color: "#FBBF24", fontSize: 12 }}>One or more queries hit the Dynatrace scan limit. Some sections show partial or no results.</span>
+              <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ flexShrink: 0, padding: "5px 14px", fontSize: 12, background: "rgba(255,167,38,0.18)", border: "1px solid rgba(255,167,38,0.5)", borderRadius: 5, color: "#FFA726", cursor: "pointer", fontFamily: "inherit", fontWeight: 600, whiteSpace: "nowrap" }}>Retry without scan limit (may increase costs)</button>
+            </div>
+          )}
           {data && <>
             {context.conversionCounts && <CohortCard target={context} data={data} aovMetric={aovMetric} />}
             {!context.conversionCounts && isFrontendErrorMetric(context) && (
