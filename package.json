@@ -1,6 +1,6 @@
 {
   "name": "navigator-iq",
-  "version": "0.4.274",
+  "version": "0.4.275",
   "description": "Persona-driven operational intelligence for Dynatrace",
   "scripts": {
     "predeploy": "node -e \"const v=process.versions.node.split('.')[0]; if(v!=='22'){console.error('\\n[predeploy] Node 22.x is required by dt-app. Current: '+process.version+'\\nUse nvm use 22 and retry.\\n'); process.exit(1)}\"",
