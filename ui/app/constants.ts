@@ -33,10 +33,13 @@ export const STRIP_PILLS: { id: StripPillId; label: string }[] = [
   { id: "forecast", label: "📈 Forecast" },
 ];
 
-export function resolveStripPills(settings?: { hidden?: unknown[] }): { hidden: StripPillId[] } {
+export function resolveStripPills(settings?: { hidden?: unknown[]; order?: unknown[] }): { hidden: StripPillId[]; order: StripPillId[] } {
   const ids = STRIP_PILLS.map(p => p.id);
   const isId = (v: unknown): v is StripPillId => typeof v === "string" && (ids as string[]).includes(v);
-  return { hidden: [...new Set((settings?.hidden ?? []).filter(isId))] };
+  const hidden = [...new Set((settings?.hidden ?? []).filter(isId))];
+  const orderRaw = Array.isArray(settings?.order) ? settings.order.filter(isId) : [];
+  const order = [...new Set([...orderRaw, ...ids])] as StripPillId[];
+  return { hidden, order };
 }
 
 export function resolveFtrPills(settings?: FtrPillSettings): FtrPillSettings {

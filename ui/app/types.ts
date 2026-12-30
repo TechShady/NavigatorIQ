@@ -126,7 +126,7 @@ export interface GlobalSettings {
   deepDiveLookbackBuckets?: number;
   deepDiveAnalysisDepth?: "30d" | "14d" | "7d";
   ftrPills?: FtrPillSettings;
-  stripPills?: { hidden: StripPillId[] };
+  stripPills?: { hidden: StripPillId[]; order?: StripPillId[] };
 }
 
 export interface SavedSettings {

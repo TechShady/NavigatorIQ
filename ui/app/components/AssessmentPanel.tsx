@@ -19,6 +19,7 @@ import { historySupportsRanking, investigationKey, rankInvestigations } from "..
 import { useWatchpoints } from "./WatchpointContext";
 import { WatchpointsOverview } from "./WatchpointViews";
 import { LoadingSpinner } from "./LoadingSpinner";
+import { STRIP_PILLS } from "../constants";
 
 interface HealthReading { score: number; ts: number; }
 
@@ -45,7 +46,7 @@ interface AssessmentPanelProps {
   deepDiveAnalysisDays?: number;
   disableHistoricalTools?: boolean;
   ftrPills?: FtrPillSettings;
-  stripPills?: { hidden: StripPillId[] };
+  stripPills?: { hidden: StripPillId[]; order?: StripPillId[] };
   globalHotspotPending?: boolean;
   onGlobalHotspotHandled?: () => void;
   onGhsClose?: () => void;
@@ -517,7 +518,7 @@ function fmtDuration(ms: number): string {
 }
 
 function ClickableHeatStrip({
-  scores, bucketDetails, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, onHotspot, onQuietNow, onPattern, onBriefing, onWorstBucket, onWhatNow, onHandoff, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, onZoomRange, visible,
+  scores, bucketDetails, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, onHotspot, onQuietNow, onPattern, onBriefing, onWorstBucket, onWhatNow, onHandoff, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, onZoomRange, visible, pillOrder,
 }: {
   scores: number[]; bucketLabel: string; selectedBucket: number | null;
   bucketDetails: HeatBucketDetail[];
@@ -540,6 +541,7 @@ function ClickableHeatStrip({
   flashBucket?: number | null;
   onZoomRange?: (from: string, to: string) => void;
   visible: boolean;
+  pillOrder?: StripPillId[];
 }) {
   if (scores.length < 2) return null;
   const maxZ = Math.max(...scores, 1);
@@ -634,46 +636,25 @@ function ClickableHeatStrip({
           </span>
           <span style={{ fontSize: 11, color: "rgba(255,255,255,0.55)" }}>Select a bucket to investigate {String.fromCharCode(183)} drag to zoom ({scores.length} intervals)</span>
         </div>
-        <div style={{ display: "flex", gap: 6 }}>
-          {onHotspot && <button onClick={onHotspot} style={{ background: "rgba(255,73,154,0.15)", border: "1px solid rgba(255,73,154,0.5)", borderRadius: 6, color: "#FF3D9A", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Auto-select hottest bucket and open FTR for the top deviated metric">🔥 Hotspot</button>}
-          {onQuietNow && <button onClick={onQuietNow} style={{ background: "rgba(52,211,153,0.12)", border: "1px solid rgba(52,211,153,0.4)", borderRadius: 6, color: "#34D399", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Open FTR for the most-recovered metric in the quietest bucket">🌙 Quiet Now</button>}
-          {onWorstBucket && <button onClick={onWorstBucket} style={{ background: "rgba(251,191,36,0.12)", border: "1px solid rgba(251,191,36,0.4)", borderRadius: 6, color: "#FBBF24", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Show top 5 hottest buckets with their primary drivers">📊 Worst Buckets</button>}
-          {onPattern && <button onClick={onPattern} style={{ background: "rgba(139,92,246,0.12)", border: "1px solid rgba(139,92,246,0.4)", borderRadius: 6, color: "#a78bfa", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Open All-Bucket Patterns analysis">🗂 Patterns</button>}
-          {onBriefing && <button onClick={onBriefing} style={{ background: "rgba(99,102,241,0.12)", border: "1px solid rgba(99,102,241,0.4)", borderRadius: 6, color: "#818cf8", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Assessment summary briefing">📋 Briefing</button>}
-          {onWhatNow && <button onClick={onWhatNow} style={{ background: "rgba(16,185,129,0.12)", border: "1px solid rgba(16,185,129,0.45)", borderRadius: 6, color: "#10b981", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Suggested next actions based on current findings">🧭 What Now?</button>}
-          {onHandoff && <button onClick={onHandoff} style={{ background: "rgba(234,179,8,0.12)", border: "1px solid rgba(234,179,8,0.4)", borderRadius: 6, color: "#eab308", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Generate shift handoff summary for Slack">📤 Handoff</button>}
-          {onDeepDive && <button onClick={onDeepDive} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }}><span aria-hidden="true">🔬</span> Deep Dive</button>}
-          {onAssist && <HotnessAssistButton onClick={onAssist} />}
-          {onCalendar && (
-            <button
-              onClick={onCalendar}
-              onMouseEnter={() => setCalHover(true)}
-              onMouseLeave={() => setCalHover(false)}
-              style={{
-                display: "flex", alignItems: "center", gap: 5,
-                background: calHover ? "rgba(69,137,255,0.28)" : "rgba(69,137,255,0.15)",
-                border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6,
-                color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px",
-                cursor: "pointer", transition: "all 0.15s",
-              }}
-            >
-              📅 Heatmap
-            </button>
-          )}
-          {onForecast && <button
-            onClick={onForecast}
-            onMouseEnter={() => setForecastHover(true)}
-            onMouseLeave={() => setForecastHover(false)}
-            style={{
-              display: "flex", alignItems: "center", gap: 5,
-              background: forecastHover ? "rgba(69,137,255,0.28)" : "rgba(69,137,255,0.15)",
-              border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6,
-              color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px",
-              cursor: "pointer", transition: "all 0.15s",
-            }}
-          >
-            📈 Forecast
-          </button>}
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {(pillOrder ?? STRIP_PILLS.map(p => p.id)).map(id => {
+            if (id === "hotspot") return onHotspot ? <button key="hotspot" onClick={onHotspot} style={{ background: "rgba(255,73,154,0.15)", border: "1px solid rgba(255,73,154,0.5)", borderRadius: 6, color: "#FF3D9A", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Auto-select hottest bucket and open FTR for the top deviated metric">🔥 Hotspot</button> : null;
+            if (id === "quietNow") return onQuietNow ? <button key="quietNow" onClick={onQuietNow} style={{ background: "rgba(52,211,153,0.12)", border: "1px solid rgba(52,211,153,0.4)", borderRadius: 6, color: "#34D399", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Open FTR for the most-recovered metric in the quietest bucket">🌙 Quiet Now</button> : null;
+            if (id === "worstBuckets") return onWorstBucket ? <button key="worstBuckets" onClick={onWorstBucket} style={{ background: "rgba(251,191,36,0.12)", border: "1px solid rgba(251,191,36,0.4)", borderRadius: 6, color: "#FBBF24", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Show top 5 hottest buckets with their primary drivers">📊 Worst Buckets</button> : null;
+            if (id === "patterns") return onPattern ? <button key="patterns" onClick={onPattern} style={{ background: "rgba(139,92,246,0.12)", border: "1px solid rgba(139,92,246,0.4)", borderRadius: 6, color: "#a78bfa", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Open All-Bucket Patterns analysis">🗂 Patterns</button> : null;
+            if (id === "briefing") return onBriefing ? <button key="briefing" onClick={onBriefing} style={{ background: "rgba(99,102,241,0.12)", border: "1px solid rgba(99,102,241,0.4)", borderRadius: 6, color: "#818cf8", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Assessment summary briefing">📋 Briefing</button> : null;
+            if (id === "whatNow") return onWhatNow ? <button key="whatNow" onClick={onWhatNow} style={{ background: "rgba(16,185,129,0.12)", border: "1px solid rgba(16,185,129,0.45)", borderRadius: 6, color: "#10b981", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Suggested next actions based on current findings">🧭 What Now?</button> : null;
+            if (id === "handoff") return onHandoff ? <button key="handoff" onClick={onHandoff} style={{ background: "rgba(234,179,8,0.12)", border: "1px solid rgba(234,179,8,0.4)", borderRadius: 6, color: "#eab308", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Generate shift handoff summary for Slack">📤 Handoff</button> : null;
+            if (id === "deepDive") return onDeepDive ? <button key="deepDive" onClick={onDeepDive} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }}><span aria-hidden="true">🔬</span> Deep Dive</button> : null;
+            if (id === "hotnessAssist") return onAssist ? <HotnessAssistButton key="hotnessAssist" onClick={onAssist} /> : null;
+            if (id === "heatmap") return onCalendar ? (
+              <button key="heatmap" onClick={onCalendar} onMouseEnter={() => setCalHover(true)} onMouseLeave={() => setCalHover(false)} style={{ display: "flex", alignItems: "center", gap: 5, background: calHover ? "rgba(69,137,255,0.28)" : "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer", transition: "all 0.15s" }}>📅 Heatmap</button>
+            ) : null;
+            if (id === "forecast") return onForecast ? (
+              <button key="forecast" onClick={onForecast} onMouseEnter={() => setForecastHover(true)} onMouseLeave={() => setForecastHover(false)} style={{ display: "flex", alignItems: "center", gap: 5, background: forecastHover ? "rgba(69,137,255,0.28)" : "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer", transition: "all 0.15s" }}>📈 Forecast</button>
+            ) : null;
+            return null;
+          })}
         </div>
       </div>
 
@@ -1838,6 +1819,7 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
           flashBucket={flashBucket}
           onZoomRange={onZoomRange}
           visible={activityOpen}
+          pillOrder={stripPills?.order}
         />
       )}
       </div>

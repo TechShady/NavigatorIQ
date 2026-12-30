@@ -1,7 +1,7 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { useDql } from "@dynatrace-sdk/react-hooks";
-import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig } from "../types";
+import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig, StripPillId } from "../types";
 import { PERSONAS, DEFAULT_APP_LINKS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics, availablePersonas, FTR_PILLS, FTR_PILL_SECTIONS, resolveFtrPills, STRIP_PILLS, resolveStripPills } from "../constants";
 import { resolveFtrLink } from "../ftrLinks";
 import { clonePersonaSettings, parsePersonaExport } from "../personaTransfer";
@@ -615,6 +615,8 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
   const [newPersonaDesc, setNewPersonaDesc] = useState("");
   const [dragSrcIdx, setDragSrcIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [pillDragSrc, setPillDragSrc] = useState<string | null>(null);
+  const [pillDragOver, setPillDragOver] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<PersonaId | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [transferMessage, setTransferMessage] = useState("");
@@ -1094,23 +1096,66 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
                 </div>
                 <div style={{ marginBottom: 20 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0" }}>Activity Heat Strip pills</div>
-                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", margin: "5px 0 12px" }}>Toggle each action pill on or off. Save Changes to apply.</div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", margin: "5px 0 12px" }}>Drag to reorder · click to toggle on/off. Save Changes to apply.</div>
                   <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 6 }}>
-                    {STRIP_PILLS.map(pill => {
-                      const { hidden } = resolveStripPills(draft.global?.stripPills);
-                      const visible = !hidden.includes(pill.id);
-                      return (
-                        <button key={pill.id} type="button" role="switch" aria-label={`Show ${pill.label}`} aria-checked={visible} onClick={() => {
-                          setDraft(prev => {
-                            const current = resolveStripPills(prev.global?.stripPills);
-                            return { ...prev, global: { ...prev.global, stripPills: { ...current, hidden: visible ? [...current.hidden, pill.id] : current.hidden.filter(item => item !== pill.id) } } };
-                          });
-                          markDirty();
-                        }} style={{ borderRadius: 12, padding: "4px 11px", border: `1px solid ${visible ? "rgba(16,185,129,0.5)" : "rgba(255,255,255,0.15)"}`, color: visible ? "#fff" : "rgba(255,255,255,0.35)", background: visible ? "rgba(16,185,129,0.25)" : "transparent", cursor: "pointer", fontSize: 12, transition: "all 0.15s" }}>
-                          {pill.label}
-                        </button>
-                      );
-                    })}
+                    {(() => {
+                      const { hidden, order } = resolveStripPills(draft.global?.stripPills);
+                      return order.map(id => {
+                        const pill = STRIP_PILLS.find(p => p.id === id);
+                        if (!pill) return null;
+                        const visible = !hidden.includes(pill.id);
+                        const isDraggingOver = pillDragOver === pill.id && pillDragSrc !== pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            role="switch"
+                            aria-label={`Show ${pill.label}`}
+                            aria-checked={visible}
+                            draggable
+                            onDragStart={e => { e.dataTransfer.effectAllowed = "move"; setPillDragSrc(pill.id); }}
+                            onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setPillDragOver(pill.id); }}
+                            onDragLeave={() => setPillDragOver(null)}
+                            onDrop={e => {
+                              e.preventDefault();
+                              const src = pillDragSrc;
+                              setPillDragSrc(null); setPillDragOver(null);
+                              if (!src || src === pill.id) return;
+                              setDraft(prev => {
+                                const cur = resolveStripPills(prev.global?.stripPills);
+                                const newOrder = [...cur.order];
+                                const from = newOrder.indexOf(src as StripPillId);
+                                const to = newOrder.indexOf(pill.id);
+                                if (from < 0 || to < 0) return prev;
+                                newOrder.splice(from, 1);
+                                newOrder.splice(to, 0, src as StripPillId);
+                                return { ...prev, global: { ...prev.global, stripPills: { ...cur, order: newOrder } } };
+                              });
+                              markDirty();
+                            }}
+                            onDragEnd={() => { setPillDragSrc(null); setPillDragOver(null); }}
+                            onClick={() => {
+                              setDraft(prev => {
+                                const current = resolveStripPills(prev.global?.stripPills);
+                                return { ...prev, global: { ...prev.global, stripPills: { ...current, hidden: visible ? [...current.hidden, pill.id] : current.hidden.filter(item => item !== pill.id) } } };
+                              });
+                              markDirty();
+                            }}
+                            style={{
+                              borderRadius: 12, padding: "4px 11px",
+                              border: isDraggingOver ? "1px dashed rgba(69,137,255,0.8)" : `1px solid ${visible ? "rgba(16,185,129,0.5)" : "rgba(255,255,255,0.15)"}`,
+                              color: visible ? "#fff" : "rgba(255,255,255,0.35)",
+                              background: isDraggingOver ? "rgba(69,137,255,0.15)" : visible ? "rgba(16,185,129,0.25)" : "transparent",
+                              cursor: "grab", fontSize: 12, transition: "all 0.15s",
+                              opacity: pillDragSrc === pill.id ? 0.4 : 1,
+                              userSelect: "none",
+                            }}
+                          >
+                            {pill.label}
+                          </button>
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
