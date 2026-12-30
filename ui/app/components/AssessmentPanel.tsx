@@ -1591,20 +1591,33 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
     return true;
   }, [assessment.heatScores, assessment.bucketDetails, heatMetrics, bucketMs, from, to]);
 
+  // Count non-traffic metrics in the hottest bucket so the effect below can track when they arrive.
+  // Using full array objects (not just lengths) as deps so this recalculates when metric content loads
+  // even if array lengths haven't changed — which is the common partial-load pattern.
+  const ghsHotMetricCount = useMemo(() => {
+    if (!globalHotspotPending) return 0;
+    const scores = assessment.heatScores;
+    const details = assessment.bucketDetails;
+    if (!scores.length || details.length !== scores.length) return 0;
+    const hotIdx = scores.reduce((pi, v, i, arr) => v > arr[pi] ? i : pi, 0);
+    return details[hotIdx]?.metrics.filter(m => !m.isTraffic).length ?? 0;
+  }, [globalHotspotPending, assessment.heatScores, assessment.bucketDetails]);
+
   // Auto-trigger hotspot when Global HotSpot switches to this persona.
-  // handleHotspot intentionally omitted from deps — it's a stable useCallback; adding it
-  // causes the effect to re-fire on every partial data load and clears the pending flag early.
-  // Wait until heatScores and bucketDetails have equal non-zero lengths (fully synced) before firing.
+  // handleHotspot intentionally omitted from deps — adding it causes the effect to re-fire on every
+  // partial data load. ghsHotMetricCount is the key guard: the effect waits until the hot bucket's
+  // non-traffic metrics are present before attempting. onGhsClose is NOT called on false here —
+  // that would revert the persona prematurely when data arrives in two phases (scores first, then
+  // per-metric breakdown). onGhsClose is only called by the explicit FTR close handlers below.
   useEffect(() => {
     const scores = assessment.heatScores;
     const details = assessment.bucketDetails;
-    if (globalHotspotPending && scores.length > 0 && details.length === scores.length && !isLoading) {
+    if (globalHotspotPending && scores.length > 0 && details.length === scores.length && !isLoading && ghsHotMetricCount > 0) {
       const opened = handleHotspot();
       if (opened) onGlobalHotspotHandled?.();
-      else onGhsClose?.(); // no suitable metric — revert persona immediately
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [globalHotspotPending, assessment.heatScores.length, assessment.bucketDetails.length, isLoading]);
+  }, [globalHotspotPending, assessment.heatScores.length, assessment.bucketDetails.length, isLoading, ghsHotMetricCount]);
 
   const handleQuietNow = useCallback(() => {
     const scores = assessment.heatScores;
