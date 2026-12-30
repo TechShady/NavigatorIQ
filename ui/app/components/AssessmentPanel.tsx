@@ -48,6 +48,7 @@ interface AssessmentPanelProps {
   stripPills?: { hidden: StripPillId[] };
   globalHotspotPending?: boolean;
   onGlobalHotspotHandled?: () => void;
+  onGhsClose?: () => void;
   appName?: string;
 }
 
@@ -1488,7 +1489,7 @@ function SectionHeader({ title, description, expanded, controls, onToggle, summa
   );
 }
 
-export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills, stripPills, globalHotspotPending = false, onGlobalHotspotHandled, appName = "" }: AssessmentPanelProps) {
+export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills, stripPills, globalHotspotPending = false, onGlobalHotspotHandled, onGhsClose, appName = "" }: AssessmentPanelProps) {
   const watchpointContext = useWatchpoints();
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -1593,10 +1594,14 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   // Auto-trigger hotspot when Global HotSpot switches to this persona.
   // handleHotspot intentionally omitted from deps — it's a stable useCallback; adding it
   // causes the effect to re-fire on every partial data load and clears the pending flag early.
+  // Wait until heatScores and bucketDetails have equal non-zero lengths (fully synced) before firing.
   useEffect(() => {
-    if (globalHotspotPending && assessment.heatScores.length > 0 && assessment.bucketDetails.length > 0 && !isLoading) {
+    const scores = assessment.heatScores;
+    const details = assessment.bucketDetails;
+    if (globalHotspotPending && scores.length > 0 && details.length === scores.length && !isLoading) {
       const opened = handleHotspot();
       if (opened) onGlobalHotspotHandled?.();
+      else onGhsClose?.(); // no suitable metric — revert persona immediately
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [globalHotspotPending, assessment.heatScores.length, assessment.bucketDetails.length, isLoading]);
@@ -1923,13 +1928,13 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
 
       {/* Hotspot FTR modals */}
       {hotspotExplore?.kind === "metric" && (
-        <ExploreModal metricKey={hotspotExplore.key} metricLabel={hotspotExplore.label} personaLabel={personaLabel} from={from} to={to} dimensionConfig={hotspotExplore.dimensionConfig} drilldownLinkTemplate={hotspotExplore.drilldownLinkTemplate} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); }} />
+        <ExploreModal metricKey={hotspotExplore.key} metricLabel={hotspotExplore.label} personaLabel={personaLabel} from={from} to={to} dimensionConfig={hotspotExplore.dimensionConfig} drilldownLinkTemplate={hotspotExplore.drilldownLinkTemplate} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); onGhsClose?.(); }} />
       )}
       {hotspotExplore?.kind === "dql" && (
-        <DqlExploreModal query={hotspotExplore.query} metric={hotspotExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); }} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
+        <DqlExploreModal query={hotspotExplore.query} metric={hotspotExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); onGhsClose?.(); }} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
       )}
       {hotspotExplore?.kind === "conversion" && (
-        <ConversionExploreModal metric={hotspotExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} interval={`${Math.round(bucketMs / 60000)}m`} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); }} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
+        <ConversionExploreModal metric={hotspotExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} interval={`${Math.round(bucketMs / 60000)}m`} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); onGhsClose?.(); }} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
       )}
 
       {/* Quiet Now FTR modals */}

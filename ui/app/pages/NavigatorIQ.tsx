@@ -120,6 +120,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
   const [dtOpen, setDtOpen] = useState(false);
   const [forecastItem, setForecastItem] = useState<AssessmentItem | null>(null);
   const [globalHotspotPending, setGlobalHotspotPending] = useState(false);
+  const [ghsOriginalPersona, setGhsOriginalPersona] = useState<typeof persona | null>(null);
   // ─── Settings: per-user (personas + global) + shared (customPersonas) ──
   const sharedState = useAppState({ key: SHARED_SETTINGS_KEY });
   const userState = useUserAppState({ key: USER_SETTINGS_KEY });
@@ -661,12 +662,9 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
     for (const [id, status] of Object.entries(personaHealthMap)) {
       if (rank(status) > bestRank) { bestRank = rank(status); bestId = id; }
     }
-    if (bestId !== persona) {
-      setPersona(bestId as typeof persona);
-      setGlobalHotspotPending(true);
-    } else {
-      setGlobalHotspotPending(true);
-    }
+    setGhsOriginalPersona(persona);
+    if (bestId !== persona) setPersona(bestId as typeof persona);
+    setGlobalHotspotPending(true);
   }, [persona, personaHealthMap, setPersona]);
 
   const dtIntelligenceEnabled = settings.global?.dtIntelligenceEnabled ?? false;
@@ -831,7 +829,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
             </div>
           )}
           {(isLoading || dqlErrors.length === 0 || assessment.heatScores.length > 0) && (
-            <AssessmentPanel key={persona} assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} stripPills={settings.global?.stripPills} globalHotspotPending={globalHotspotPending} onGlobalHotspotHandled={() => setGlobalHotspotPending(false)} appName={appName} />
+            <AssessmentPanel key={persona} assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} stripPills={settings.global?.stripPills} globalHotspotPending={globalHotspotPending} onGlobalHotspotHandled={() => setGlobalHotspotPending(false)} onGhsClose={ghsOriginalPersona !== null ? () => { if (ghsOriginalPersona !== null) { setPersona(ghsOriginalPersona); setGhsOriginalPersona(null); } setGlobalHotspotPending(false); } : undefined} appName={appName} />
           )}
         </div>
       </div>
