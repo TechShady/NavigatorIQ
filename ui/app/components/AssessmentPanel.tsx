@@ -1567,28 +1567,41 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const handleHotspot = useCallback((): boolean => {
     const scores = assessment.heatScores;
     if (!scores.length) return false;
-    const hotIdx = scores.reduce((pi, v, i, arr) => v > arr[pi] ? i : pi, 0);
-    const detail = assessment.bucketDetails[hotIdx];
-    if (!detail) return false;
-    // Take the highest z-score non-traffic metric regardless of threshold
-    const topM = [...detail.metrics.filter(m => !m.isTraffic)].sort((a, b) => b.zScore - a.zScore)[0];
-    if (!topM || !topM.metricKey) return false;
-    setSelectedBucket(hotIdx);
-    setHotspotBucketIdx(hotIdx);
-    const metric = heatMetrics?.find(hm => hm.label === topM.label);
+    // Try buckets in descending heat order so sparse/empty details are skipped
+    const sortedIdxs = scores
+      .map((s, i) => [s, i] as [number, number])
+      .sort(([a], [b]) => b - a)
+      .map(([, i]) => i);
     const intervalMinutes = Math.round(bucketMs / 60000);
-    if (metric && (metric.type === "dql" || metric.dqlQuery?.trim())) {
-      const q = buildDqlDrilldownQuery(metric, from, to, `${intervalMinutes}m`);
-      if (q) { setHotspotExplore({ kind: "dql", query: q, metric, bucketRange: topM.bucketRange }); return true; }
+    for (const hotIdx of sortedIdxs) {
+      const detail = assessment.bucketDetails[hotIdx];
+      if (!detail) continue;
+      const topM = [...detail.metrics.filter(m => !m.isTraffic)].sort((a, b) => b.zScore - a.zScore)[0];
+      if (!topM) continue;
+      const metric = heatMetrics?.find(hm => hm.label === topM.label);
+      // Try DQL first — works even when topM.metricKey is undefined (DQL metrics in bucket detail)
+      if (metric && (metric.type === "dql" || metric.dqlQuery?.trim())) {
+        const q = buildDqlDrilldownQuery(metric, from, to, `${intervalMinutes}m`);
+        if (q) {
+          setSelectedBucket(hotIdx); setHotspotBucketIdx(hotIdx);
+          setHotspotExplore({ kind: "dql", query: q, metric, bucketRange: topM.bucketRange }); return true;
+        }
+      }
+      // Try conversion
+      if (metric && buildConversionDrilldownQuery(metric, metric.dimensionConfig?.dimensions?.trim() || "dimension", from, to, `${intervalMinutes}m`)) {
+        setSelectedBucket(hotIdx); setHotspotBucketIdx(hotIdx);
+        setHotspotExplore({ kind: "conversion", metric, bucketRange: topM.bucketRange }); return true;
+      }
+      // Metric kind — requires metricKey; skip bucket if missing rather than blocking
+      if (!topM.metricKey) continue;
+      const key = metric?.metricKey === "dt.service.request.failure_count" && metric.type === "ratio" && metric.denominatorKey === "dt.service.request.count"
+        ? "dt.service.request.failure_rate"
+        : topM.metricKey === "dt.service.response.time" ? "dt.service.request.response_time" : topM.metricKey;
+      setSelectedBucket(hotIdx); setHotspotBucketIdx(hotIdx);
+      setHotspotExplore({ kind: "metric", key, label: topM.label, bucketRange: topM.bucketRange, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
+      return true;
     }
-    if (metric && buildConversionDrilldownQuery(metric, metric.dimensionConfig?.dimensions?.trim() || "dimension", from, to, `${intervalMinutes}m`)) {
-      setHotspotExplore({ kind: "conversion", metric, bucketRange: topM.bucketRange }); return true;
-    }
-    const key = metric?.metricKey === "dt.service.request.failure_count" && metric.type === "ratio" && metric.denominatorKey === "dt.service.request.count"
-      ? "dt.service.request.failure_rate"
-      : topM.metricKey === "dt.service.response.time" ? "dt.service.request.response_time" : topM.metricKey;
-    setHotspotExplore({ kind: "metric", key, label: topM.label, bucketRange: topM.bucketRange, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
-    return true;
+    return false;
   }, [assessment.heatScores, assessment.bucketDetails, heatMetrics, bucketMs, from, to]);
 
   // Count non-traffic metrics in the hottest bucket so the effect below can track when they arrive.
@@ -1598,9 +1611,13 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
     if (!globalHotspotPending) return 0;
     const scores = assessment.heatScores;
     const details = assessment.bucketDetails;
-    if (!scores.length || details.length !== scores.length) return 0;
-    const hotIdx = scores.reduce((pi, v, i, arr) => v > arr[pi] ? i : pi, 0);
-    return details[hotIdx]?.metrics.filter(m => !m.isTraffic).length ?? 0;
+    if (!scores.length) return 0;
+    // Iterate in descending heat order — same as handleHotspot — so sparse entries don't block
+    for (const [, i] of [...scores.map((s, i) => [s, i] as [number, number])].sort(([a], [b]) => b - a)) {
+      const count = details[i]?.metrics.filter(m => !m.isTraffic).length ?? 0;
+      if (count > 0) return count;
+    }
+    return 0;
   }, [globalHotspotPending, assessment.heatScores, assessment.bucketDetails]);
 
   // Auto-trigger hotspot when Global HotSpot switches to this persona.
@@ -1611,10 +1628,12 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   // per-metric breakdown). onGhsClose is only called by the explicit FTR close handlers below.
   useEffect(() => {
     const scores = assessment.heatScores;
-    const details = assessment.bucketDetails;
-    if (globalHotspotPending && scores.length > 0 && details.length === scores.length && !isLoading && ghsHotMetricCount > 0) {
+    if (globalHotspotPending && scores.length > 0 && !isLoading && ghsHotMetricCount > 0) {
       const opened = handleHotspot();
-      if (opened) onGlobalHotspotHandled?.();
+      // Always clear the pending flag so stale globalHotspotPending=true doesn't fire on the
+      // next persona switch. If FTR didn't open, also revert persona via onGhsClose.
+      onGlobalHotspotHandled?.();
+      if (!opened) onGhsClose?.();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [globalHotspotPending, assessment.heatScores.length, assessment.bucketDetails.length, isLoading, ghsHotMetricCount]);
