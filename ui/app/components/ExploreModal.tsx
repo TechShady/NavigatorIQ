@@ -7,7 +7,7 @@ import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { HeatMetricConfig, FtrPillId, FtrPillSettings } from "../types";
 import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDetailQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
 import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
-import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills } from "../constants";
+import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills, FTR_PILL_SECTIONS } from "../constants";
 import { executeDetailQuery, usesMobileSessionRows, withNoScanLimit } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
 import { useDetailQuery } from "./SegmentQueryContext";
@@ -31,6 +31,19 @@ import { SimulationPanel } from "./SimulationPanel";
 import type { SimulationContext } from "./SimulationData";
 import { FtrSkillPanel } from "./FtrSkillPanel";
 import type { FtrSkillContext } from "../ftrSkill";
+
+// ─── PDF export helpers ──────────────────────────────────────────────────────
+
+function htmlEsc(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function printPanel(title: string, bodyHtml: string) {
+  const w = window.open("", "_blank");
+  if (!w) return;
+  w.document.write(`<!DOCTYPE html><html><head><title>${title}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#111;line-height:1.65}h1{font-size:20px;margin:0 0 4px}h2{font-size:14px;margin:16px 0 6px;color:#444}p,li,td,th{font-size:13px}table{border-collapse:collapse;width:100%;margin:8px 0}th{text-align:left;padding:5px 10px;background:#f0f0f0;border:1px solid #ddd;font-size:12px}td{padding:5px 10px;border:1px solid #eee}.meta{font-size:11px;color:#888;margin-bottom:18px}.pos{color:#c0392b}.neg{color:#27ae60}@media print{body{padding:0}}</style></head><body>${bodyHtml}<script>window.onload=function(){window.print()}<\/script></body></html>`);
+  w.document.close();
+}
 
 // ─── Entity config ───────────────────────────────────────────────────────────
 
@@ -1218,11 +1231,45 @@ function FtrPill({ id, settings, children }: { id: FtrPillId; settings?: FtrPill
   return <>{children}</>;
 }
 
-function FtrPillGroup({ settings, children, singleLine = false }: { settings?: FtrPillSettings; children: React.ReactNode; singleLine?: boolean }) {
-  const { order } = resolveFtrPills(settings);
-  const pills = React.Children.toArray(children).filter((child): child is React.ReactElement<{ id: FtrPillId }> => React.isValidElement<{ id: FtrPillId }>(child));
-  pills.sort((a, b) => order.indexOf(a.props.id) - order.indexOf(b.props.id));
-  return <div style={{ minWidth: 0, display: "flex", flexWrap: singleLine ? "nowrap" : "wrap", justifyContent: "flex-end", gap: 4 }}>{pills}</div>;
+const SECTION_MIN_WIDTHS: Record<string, number> = { Triage: 172, Investigate: 258, Predict: 116, Act: 156 };
+
+function FtrPillGroup({ settings, children }: { settings?: FtrPillSettings; children: React.ReactNode }) {
+  const { hidden } = resolveFtrPills(settings);
+  const allPills = React.Children.toArray(children).filter(
+    (child): child is React.ReactElement<{ id: FtrPillId }> =>
+      React.isValidElement(child) && typeof (child as React.ReactElement<{ id?: unknown }>).props.id === "string"
+  );
+  const pillMap = new Map(allPills.map(p => [p.props.id, p]));
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexShrink: 0 }}>
+      {FTR_PILL_SECTIONS.map(section => {
+        const visible = section.ids.filter(id => pillMap.has(id) && !hidden.includes(id));
+        if (!visible.length) return null;
+        return (
+          <div key={section.label} style={{ display: "flex", gap: 4, minWidth: SECTION_MIN_WIDTHS[section.label] ?? 100 }}>
+            {visible.map(id => pillMap.get(id)!)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function FtrPillGroupHeader({ settings }: { settings?: FtrPillSettings }) {
+  const { hidden } = resolveFtrPills(settings);
+  const visibleSections = FTR_PILL_SECTIONS.filter(s => s.ids.some(id => !hidden.includes(id)));
+  if (!visibleSections.length) return null;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "4px 16px 5px", borderBottom: "1px solid rgba(255,255,255,0.08)", flexShrink: 0 }}>
+      <div style={{ flex: 1 }} />
+      {visibleSections.map(section => (
+        <div key={section.label} style={{ minWidth: SECTION_MIN_WIDTHS[section.label] ?? 100, fontSize: 9, fontWeight: 700, letterSpacing: "0.09em", textTransform: "uppercase" as const, color: "rgba(255,255,255,0.32)" }}>
+          {section.label}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export async function resolveDeepDiveTarget(candidate: DeepDiveCandidate, from: string, to: string, historyEnd: number, bucketMs: number, execute: DetailQuery = executeDetailQuery): Promise<DeepDiveTarget | undefined> {
@@ -1511,6 +1558,7 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
           {result.isSuccess && rows === null && <div role="alert" style={{ padding: "20px 16px", color: "#F87171", fontSize: 12 }}>Drill-down query must return a text displayName and numeric value for each row.</div>}
           {result.isSuccess && rows?.length === 0 && <div style={{ padding: "20px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this metric in the selected timeframe.</div>}
           {currentSessionCounts?.error && <div role="alert" style={{ padding: "4px 16px", color: "#F87171", fontSize: 12 }}>Session counts unavailable: {currentSessionCounts.error}</div>}
+          {result.isSuccess && (rows?.length ?? 0) > 0 && <FtrPillGroupHeader settings={ftrPills} />}
           {result.isSuccess && rows?.map((row, i) => {
             const errorRow = !!errorFrontend && row.frontend === errorFrontend && row.errorType !== undefined;
             const hostId = isBuiltInRowQuery(metric, "network") && /^HOST-[0-9A-Fa-f]{16}$/.test(row.entityId ?? "") ? row.entityId : undefined;
@@ -1575,7 +1623,11 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
                     style={{ background: "rgba(69,137,255,0.12)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 5, color: "#7ab4ff", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}>Deep Dive</button></FtrPill>}
                   <FtrPill id="skills" settings={ftrPills}><button onClick={() => setSkill({ persona: personaLabel, metric: metric.label, row: row.displayName, entityId: hostId, dimension: metric.dimensionConfig?.dimensions, ...activeRange })} style={{ background: "rgba(35,165,208,0.12)", border: "1px solid rgba(35,165,208,0.35)", borderRadius: 5, color: "#7dd3fc", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}>Skills</button></FtrPill>
                   <FtrPill id="simulate" settings={ftrPills}><button onClick={() => setSimulation({
-                    metric, target: { label: row.displayName, row: errorRow ? row.frontend : row.displayName, dimensions: metric.dimensionConfig?.dimensions, ...(hostId ? { entityId: hostId, entityField: "dt.smartscape.host" } : {}) },
+                    metric, target: {
+                      label: row.displayName, row: errorRow ? row.frontend : row.displayName, dimensions: metric.dimensionConfig?.dimensions,
+                      ...(hostId ? { entityId: hostId, entityField: "dt.smartscape.host" } : {}),
+                      ...(!hostId && !errorRow && metric.type === "dql" ? { dimensionSource: "dt.smartscape.frontend", dimensionField: "frontend.name", dimensionValue: row.displayName } : {}),
+                    },
                     mobileSession: !errorFrontend && usesMobileSessionRows({ metric, row: row.displayName, mobileSession, from: activeRange.from, to: activeRange.to }),
                     errorFrontend: errorRow ? row.frontend : undefined, errorType: errorRow ? row.errorType : undefined,
                   })} style={{ background: "rgba(167,139,250,0.12)", border: "1px solid rgba(167,139,250,0.35)", borderRadius: 5, color: "#c4b5fd", fontSize: 10, padding: "2px 7px", cursor: "pointer" }}>Simulate</button></FtrPill>
@@ -1841,6 +1893,29 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
               style={{ fontSize: 10, padding: "3px 9px", background: sortMode === "biggest-change" ? "rgba(255,61,154,0.12)" : "rgba(69,137,255,0.1)", border: `1px solid ${sortMode === "biggest-change" ? "rgba(255,61,154,0.4)" : "rgba(69,137,255,0.3)"}`, borderRadius: 5, color: sortMode === "biggest-change" ? "#FF3D9A" : "#7ab4ff", cursor: "pointer", fontWeight: 600, whiteSpace: "nowrap" as const }}
             >{sortMode === "biggest-change" ? "▲ Biggest Change" : "↓ Worst Value"}</button>
             {canToggleRange && <FtrTimeRangeToggle value={timeScope} onChange={setTimeScope} />}
+            <button onClick={() => {
+              const unit = cfg?.valueUnit ?? "";
+              let html = `<h1>Follow the Red \u2014 ${htmlEsc(metricLabel)}</h1>`;
+              html += `<p class="meta">Persona: ${htmlEsc(personaLabel)} &nbsp;|&nbsp; Timeframe: ${htmlEsc(timeScope)} &nbsp;|&nbsp; Generated: ${new Date().toLocaleString()}</p>`;
+              if (sortedSections && sortedSections.length > 0) {
+                sortedSections.forEach(section => {
+                  html += `<h2>By ${htmlEsc(section.dimension)}</h2>`;
+                  if (section.error) { html += `<p style="color:#c0392b">Query failed: ${htmlEsc(section.error)}</p>`; return; }
+                  if (!section.rows.length) { html += `<p>No data returned.</p>`; return; }
+                  html += `<table><tr><th>#</th><th>Entity</th><th>Value</th><th>Prior</th><th>Change</th></tr>`;
+                  section.rows.forEach((row, i) => {
+                    const prior = row.prevValue != null ? row.prevValue : null;
+                    const delta = prior != null && prior > 0 ? (row.avgValue - prior) / prior * 100 : null;
+                    const deltaStr = delta != null ? `<span class="${delta > 0 ? "pos" : "neg"}">${delta > 0 ? "+" : ""}${delta.toFixed(1)}%</span>` : "\u2014";
+                    html += `<tr><td>${i + 1}</td><td>${htmlEsc(row.displayName || row.dimensionValue)}</td><td>${row.avgValue.toFixed(2)}${htmlEsc(unit)}</td><td>${prior != null ? prior.toFixed(2) + htmlEsc(unit) : "\u2014"}</td><td>${deltaStr}</td></tr>`;
+                  });
+                  html += `</table>`;
+                });
+              } else {
+                html += `<p>No data loaded yet.</p>`;
+              }
+              printPanel(`Follow the Red \u2014 ${metricLabel}`, html);
+            }} style={{ background: "rgba(69,137,255,0.12)", border: "1px solid rgba(69,137,255,0.35)", borderRadius: 5, color: "#7ab4ff", fontSize: 11, fontWeight: 600, padding: "3px 9px", cursor: "pointer", whiteSpace: "nowrap" as const }}>📄 PDF</button>
             <PopupCloseButton onClick={onClose} style={{ background: "none", border: "none", color: "rgba(255,255,255,0.4)", fontSize: 18, cursor: "pointer", padding: "0 4px", lineHeight: 1 }}>✕</PopupCloseButton>
           </div>
         </div>
@@ -1859,6 +1934,7 @@ export function ExploreModal({ metricKey, metricLabel, personaLabel = "Navigator
             <div style={{ padding: "10px 16px 4px", fontSize: 12, fontWeight: 700, color: "#AFC7F2" }}>By {section.dimension}</div>
             {section.error && <div role="alert" style={{ padding: "8px 16px", color: "#F87171", fontSize: 12 }}>Query failed: {section.error}</div>}
             {!section.error && section.rows.length === 0 && <div style={{ padding: "12px 16px", color: "rgba(255,255,255,0.4)", fontSize: 13 }}>No data returned for this dimension in the selected timeframe.</div>}
+            {!section.error && section.rows.length > 0 && <FtrPillGroupHeader settings={ftrPills} />}
             {section.rows.map((row, i) => {
             const delta = (row.prevValue != null && row.prevValue > 0)
               ? (row.avgValue - row.prevValue) / row.prevValue * 100

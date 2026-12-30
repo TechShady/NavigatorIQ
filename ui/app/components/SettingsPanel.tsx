@@ -1,8 +1,8 @@
 import { PopupWindow, PopupCloseButton } from "./PopupWindow";
 import React, { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { useDql } from "@dynatrace-sdk/react-hooks";
-import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig, FtrPillId } from "../types";
-import { PERSONAS, DEFAULT_APP_LINKS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics, availablePersonas, FTR_PILLS, resolveFtrPills } from "../constants";
+import type { PersonaId, SavedSettings, HeatMetricConfig, MetricDisplayUnit, PersonaDef, PersonaSettings, DimensionConfig } from "../types";
+import { PERSONAS, DEFAULT_APP_LINKS, DEFAULT_HEAT_METRICS, APP_VERSION, DIMENSION_PRESETS, resolvePersonaHeatMetrics, availablePersonas, FTR_PILLS, FTR_PILL_SECTIONS, resolveFtrPills, STRIP_PILLS, resolveStripPills } from "../constants";
 import { resolveFtrLink } from "../ftrLinks";
 import { clonePersonaSettings, parsePersonaExport } from "../personaTransfer";
 import { DEFAULT_HEALTH_SCORE_THRESHOLDS } from "../intelligence";
@@ -608,7 +608,7 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
   const [activeTab, setActiveTab] = useState<SettingsTab>("hotness");
   const [activePersona, setActivePersona] = useState<PersonaId>(() => availablePersonas(settings)[0].id);
   const [draft, setDraft] = useState<SavedSettings>(() => JSON.parse(JSON.stringify(settings)));
-  const draggedPill = useRef<FtrPillId | null>(null);
+
   const [hasChanges, setHasChanges] = useState(false);
   const [newPersonaIcon, setNewPersonaIcon] = useState("👤");
   const [newPersonaName, setNewPersonaName] = useState("");
@@ -1064,34 +1064,54 @@ export function SettingsPanel({ settings, onSave, onClose }: SettingsPanelProps)
               <div>
                 <h3 style={{ margin: "0 0 20px", fontSize: 15, fontWeight: 700, color: "#fff" }}>General Settings</h3>
                 <div style={{ marginBottom: 20 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0" }}>Follow the Red pill order and visibility</div>
-                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", margin: "5px 0 8px" }}>Personal for all personas. Drag to reorder, or use the move buttons. Save Changes to apply. Available pills depend on the row.</div>
-                  {resolveFtrPills(draft.global.ftrPills).order.map((id, index, order) => {
-                    const label = FTR_PILLS.find(pill => pill.id === id)!.label;
-                    const visible = !resolveFtrPills(draft.global.ftrPills).hidden.includes(id);
-                    const move = (from: number, to: number) => {
-                      if (to < 0 || to >= order.length || from === to) return;
-                      const next = [...order];
-                      next.splice(to, 0, next.splice(from, 1)[0]);
-                      setDraft(prev => ({ ...prev, global: { ...prev.global, ftrPills: { ...resolveFtrPills(prev.global.ftrPills), order: next } } }));
-                      markDirty();
-                    };
-                    return <div key={id} draggable onDragStart={event => { draggedPill.current = id; event.dataTransfer.effectAllowed = "move"; }}
-                      onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const from = order.indexOf(draggedPill.current!); if (from >= 0) move(from, index); draggedPill.current = null; }} onDragEnd={() => { draggedPill.current = null; }}
-                      style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 0", borderBottom: "1px solid rgba(255,255,255,0.06)", color: "#e8eaf0", fontSize: 12 }}>
-                      <span aria-hidden="true" style={{ cursor: "grab", color: "rgba(255,255,255,0.45)" }}>☰</span>
-                      <span style={{ flex: 1 }}>{label}</span>
-                      <button type="button" aria-label={`Move ${label} up`} disabled={index === 0} onClick={() => move(index, index - 1)}>↑</button>
-                      <button type="button" aria-label={`Move ${label} down`} disabled={index === order.length - 1} onClick={() => move(index, index + 1)}>↓</button>
-                      <button type="button" role="switch" aria-label={`Show ${label}`} aria-checked={visible} onClick={() => {
-                        setDraft(prev => {
-                          const current = resolveFtrPills(prev.global.ftrPills);
-                          return { ...prev, global: { ...prev.global, ftrPills: { ...current, hidden: visible ? [...current.hidden, id] : current.hidden.filter(item => item !== id) } } };
-                        });
-                        markDirty();
-                      }} style={{ borderRadius: 12, padding: "3px 9px", border: "1px solid rgba(165,180,252,0.5)", color: "#fff", background: visible ? "#696bb1" : "transparent", cursor: "pointer" }}>{visible ? "On" : "Off"}</button>
-                    </div>;
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0" }}>Follow the Red pill visibility</div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", margin: "5px 0 12px" }}>Personal for all personas. Toggle each pill on or off. Pills are grouped by purpose. Save Changes to apply. Available pills depend on the row.</div>
+                  {FTR_PILL_SECTIONS.map(section => {
+                    const { hidden } = resolveFtrPills(draft.global.ftrPills);
+                    return (
+                      <div key={section.label} style={{ marginBottom: 12 }}>
+                        <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "rgba(255,255,255,0.35)", marginBottom: 6 }}>{section.label}</div>
+                        <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 6 }}>
+                          {section.ids.map(id => {
+                            const label = FTR_PILLS.find(pill => pill.id === id)!.label;
+                            const visible = !hidden.includes(id);
+                            return (
+                              <button key={id} type="button" role="switch" aria-label={`Show ${label}`} aria-checked={visible} onClick={() => {
+                                setDraft(prev => {
+                                  const current = resolveFtrPills(prev.global.ftrPills);
+                                  return { ...prev, global: { ...prev.global, ftrPills: { ...current, hidden: visible ? [...current.hidden, id] : current.hidden.filter(item => item !== id) } } };
+                                });
+                                markDirty();
+                              }} style={{ borderRadius: 12, padding: "4px 11px", border: `1px solid ${visible ? "rgba(165,180,252,0.5)" : "rgba(255,255,255,0.15)"}`, color: visible ? "#fff" : "rgba(255,255,255,0.35)", background: visible ? "#696bb1" : "transparent", cursor: "pointer", fontSize: 12, transition: "all 0.15s" }}>
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
                   })}
+                </div>
+                <div style={{ marginBottom: 20 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "#e8eaf0" }}>Activity Heat Strip pills</div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", margin: "5px 0 12px" }}>Toggle each action pill on or off. Save Changes to apply.</div>
+                  <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 6 }}>
+                    {STRIP_PILLS.map(pill => {
+                      const { hidden } = resolveStripPills(draft.global?.stripPills);
+                      const visible = !hidden.includes(pill.id);
+                      return (
+                        <button key={pill.id} type="button" role="switch" aria-label={`Show ${pill.label}`} aria-checked={visible} onClick={() => {
+                          setDraft(prev => {
+                            const current = resolveStripPills(prev.global?.stripPills);
+                            return { ...prev, global: { ...prev.global, stripPills: { ...current, hidden: visible ? [...current.hidden, pill.id] : current.hidden.filter(item => item !== pill.id) } } };
+                          });
+                          markDirty();
+                        }} style={{ borderRadius: 12, padding: "4px 11px", border: `1px solid ${visible ? "rgba(16,185,129,0.5)" : "rgba(255,255,255,0.15)"}`, color: visible ? "#fff" : "rgba(255,255,255,0.35)", background: visible ? "rgba(16,185,129,0.25)" : "transparent", cursor: "pointer", fontSize: 12, transition: "all 0.15s" }}>
+                          {pill.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
                   <div>

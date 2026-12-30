@@ -23,6 +23,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
   const [loading, setLoading] = useState(false);
   const [changeInput, setChangeInput] = useState("0");
   const [historyDays, setHistoryDays] = useState<30 | 60 | 90>(30);
+  const [forceSimulate, setForceSimulate] = useState(false);
   const request = useRef(0);
   const reportRef = useRef<HTMLDivElement>(null);
   const rate = /(?:error|failure|crash).*rate/i.test(context.metric.label)
@@ -31,7 +32,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
   const change = Number(changeInput);
   const maxTraffic = history ? Math.max(0, ...history.traffic.filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0)) : 0;
   const validChange = changeInput.trim() !== "" && Number.isFinite(change) && change >= -100 && Number.isFinite(maxTraffic * (1 + change / 100));
-  const result = useMemo(() => history && validChange ? simulateTraffic(history.traffic, history.values, change, rate, maximum) : null, [history, validChange, change, rate, maximum]);
+  const result = useMemo(() => history && validChange ? simulateTraffic(history.traffic, history.values, change, rate, maximum, { force: forceSimulate }) : null, [history, validChange, change, rate, maximum, forceSimulate]);
   const periods = useMemo(() => history ? compareSimulationPeriods(history.traffic, history.values, maximum) : null, [history, maximum]);
 
   useEffect(() => {
@@ -42,6 +43,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
       setHistory(null);
       setError("");
       setScanLimitHit(false);
+      setForceSimulate(false);
       const executor = noScanLimit ? withNoScanLimit(execute) : execute;
       fetchSimulationHistory(context, historyDays, undefined, () => requests.current === requestId, executor).then(data => { if (requests.current === requestId) setHistory(data); })
         .catch(reason => {
@@ -62,7 +64,7 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
   const points = result?.points ?? [];
   const maxX = Math.max(1, ...points.map(p => p.traffic), result?.estimate != null ? result.scenarioTraffic : 0);
   const maxY = Math.max(1, ...points.map(p => p.value), result?.estimate ?? 0);
-  const x = (n: number) => 75 + Math.min(maxX, Math.max(0, n)) / maxX * 460;
+  const x = (n: number) => 120 + Math.min(maxX, Math.max(0, n)) / maxX * 415;
   const y = (n: number) => 205 - Math.min(maxY, Math.max(0, n)) / maxY * 165;
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const metricHours = history?.values.filter(value => typeof value === "number" && Number.isFinite(value)).length ?? 0;
@@ -132,7 +134,11 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
       @media (prefers-reduced-motion: reduce) { .iq-simulation-spinner { animation-duration: 2s; } }`}</style>
     <PopupWindow aria-label={`Simulate ${context.metric.label}`} style={{ width: 1000, maxWidth: "95vw", maxHeight: "90vh", overflow: "auto", background: "#151a25", border: "1px solid #48536c", borderRadius: 12, color: "#e5edfc", boxShadow: "0 25px 80px #000" }}>
       <header data-popup-drag-handle style={{ padding: "16px 20px", display: "flex", justifyContent: "space-between", borderBottom: "1px solid #343d50" }}>
-        <div><div style={{ fontSize: 18, fontWeight: 700, color: "#b7a4ff" }}>Simulate traffic impact</div><div style={{ fontSize: 12, color: "#a9bad4", marginTop: 4 }}>{context.metric.label} · {context.target.label}</div></div>
+        <div>
+          <div style={{ fontSize: 18, fontWeight: 700, color: "#b7a4ff" }}>Simulate traffic impact</div>
+          <div style={{ fontSize: 14, color: "#c4b5fd", marginTop: 2, fontWeight: 600 }}>{context.metric.label}</div>
+          <div style={{ fontSize: 11, color: "#a9bad4", marginTop: 1 }}>{context.target.label}</div>
+        </div>
         <div style={{ display: "flex", gap: 6 }}>
           <button type="button" onClick={exportPdf} disabled={loading || !history || !result} aria-label="Export Simulate as PDF" title="Open a printable Simulate report" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: loading || !history || !result ? "not-allowed" : "pointer", opacity: loading || !history || !result ? 0.5 : 1, fontSize: 12, fontWeight: 600 }}>📄 PDF</button>
           <PopupCloseButton onClick={onClose} style={{ background: "none", border: 0, color: "#cbd5e1", fontSize: 20, cursor: "pointer" }}>×</PopupCloseButton>
@@ -168,17 +174,55 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
         </div>}
         {error && <div role="alert" style={{ color: "#fca5a5" }}>{error}{scanLimitHit && <button type="button" onClick={() => { setError(""); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 8, padding: "4px 12px", fontSize: 12, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>}
         {history && result && <div ref={reportRef} style={{ display: "grid", gap: 14 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
-            <div style={card}><div style={{ color: "#a9bad4" }}>Observed average</div><strong style={{ fontSize: 21 }}>{text(points.length ? result.baselineValue : null)}</strong></div>
-            <div style={{ ...card, ...(result.estimate === null ? { borderColor: "rgba(251,191,36,.55)" } : result.linearFallback ? { borderColor: "rgba(251,191,36,.55)" } : {}) }}>
-              <div style={{ color: "#a9bad4" }}>Scenario metric{result.linearFallback ? " (linear est.)" : ""}</div>
-              <strong style={{ fontSize: 21, color: result.estimate === null ? "#ef4444" : result.linearFallback ? "#fbbf24" : "#c4b5fd" }}>{result.estimate === null ? "Unavailable" : text(result.estimate)}</strong>
-              {result.estimate === null && result.reason && <div role="status" style={{ color: "#fbbf24", fontSize: 12, marginTop: 6 }}><strong>Why:</strong> {result.reason}</div>}
-              {result.linearFallback && <div role="status" style={{ color: "#fbbf24", fontSize: 11, marginTop: 6 }}>Linear estimate — directional only. Model validation did not pass.</div>}
+          {forceSimulate && result.estimate !== null && (
+            <div role="alert" style={{ padding: "8px 12px", background: "rgba(251,191,36,0.1)", border: "1px solid rgba(251,191,36,0.4)", borderRadius: 7, fontSize: 12, color: "#fbbf24", display: "flex", alignItems: "center", gap: 8 }}>
+              <span>⚠</span>
+              <span><strong>Limited coverage</strong> — {result.points.length} of {history.traffic.length} paired hours ({Math.round(result.coverage * 100)}%). Results are directional only and less reliable than a full dataset. Use with caution.</span>
             </div>
-            <div style={card}><div style={{ color: "#a9bad4" }}>Traffic per hour</div><strong>{points.length ? `${fmt(result.baselineTraffic)} → ${fmt(result.scenarioTraffic)}` : "Unavailable"}</strong></div>
-            <div style={card}><div style={{ color: "#a9bad4" }}>PCC · paired coverage</div><strong>{result.pcc === null ? "Unavailable" : result.pcc.toFixed(2)} · {fmt(result.coverage * 100)}% ({points.length}/{history.traffic.length})</strong></div>
-          </div>
+          )}
+          {(() => {
+            // PCC color: 0=green (no correlation=healthy), 1=red (strong correlation=scalability risk)
+            const pcc = result.pcc;
+            const pccColor = pcc === null ? "rgba(255,255,255,0.5)"
+              : pcc >= 0.70 ? "#ef4444"
+              : pcc >= 0.50 ? "#f97316"
+              : pcc >= 0.30 ? "#fbbf24"
+              : "#10b981";
+            const pccBorder = pcc === null ? "rgba(255,255,255,0.08)"
+              : pcc >= 0.70 ? "rgba(239,68,68,0.45)"
+              : pcc >= 0.50 ? "rgba(249,115,22,0.45)"
+              : pcc >= 0.30 ? "rgba(251,191,36,0.4)"
+              : "rgba(16,185,129,0.4)";
+            const pccLabel = pcc === null ? "" : pcc >= 0.70 ? " — strong (scalability risk)" : pcc >= 0.50 ? " — moderate" : pcc >= 0.30 ? " — weak" : " — none (healthy)";
+            const coveragePct = result.coverage * 100;
+            const coverageColor = coveragePct >= 80 ? "rgba(255,255,255,0.85)" : coveragePct >= 60 ? "#fbbf24" : "#f97316";
+            return (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
+                <div style={card}><div style={{ color: "#a9bad4" }}>Observed average</div><strong style={{ fontSize: 21, color: "#60a5fa" }}>{text(points.length ? result.baselineValue : null)}</strong></div>
+                <div style={{ ...card, ...(result.estimate === null ? { borderColor: "rgba(251,191,36,.55)" } : result.linearFallback ? { borderColor: "rgba(251,191,36,.55)" } : {}) }}>
+                  <div style={{ color: "#a9bad4" }}>Scenario metric{result.linearFallback ? " (linear est.)" : ""}</div>
+                  <strong style={{ fontSize: 21, color: result.estimate === null ? "#ef4444" : result.linearFallback ? "#fbbf24" : "#c4b5fd" }}>{result.estimate === null ? "Unavailable" : text(result.estimate)}</strong>
+                  {result.estimate === null && result.reason && <div role="status" style={{ color: "#fbbf24", fontSize: 12, marginTop: 6 }}><strong>Why:</strong> {result.reason}</div>}
+                  {result.estimate === null && result.reason?.startsWith("Insufficient aligned history") && !forceSimulate && (
+                    <button type="button" onClick={() => setForceSimulate(true)} style={{ marginTop: 10, padding: "5px 12px", background: "rgba(251,191,36,0.12)", border: "1px solid rgba(251,191,36,0.4)", borderRadius: 6, color: "#fbbf24", fontSize: 11, cursor: "pointer", display: "block" }}>
+                      Run anyway with {result.points.length} available hours
+                    </button>
+                  )}
+                  {result.linearFallback && <div role="status" style={{ color: "#fbbf24", fontSize: 11, marginTop: 6 }}>Linear estimate — directional only. Model validation did not pass.</div>}
+                </div>
+                <div style={card}><div style={{ color: "#a9bad4" }}>Traffic per hour</div><strong>{points.length ? `${fmt(result.baselineTraffic)} → ${fmt(result.scenarioTraffic)}` : "Unavailable"}</strong></div>
+                <div style={{ ...card, borderColor: pccBorder }}>
+                  <div style={{ color: "#a9bad4" }}>PCC · paired coverage</div>
+                  <strong style={{ color: pccColor }}>{pcc === null ? "Unavailable" : pcc.toFixed(2)}</strong>
+                  {pcc !== null && <span style={{ fontSize: 11, color: pccColor, opacity: 0.85 }}>{pccLabel}</span>}
+                  <div style={{ marginTop: 4, fontSize: 12 }}>
+                    <span style={{ color: coverageColor }}>{fmt(coveragePct)}%</span>
+                    <span style={{ color: "rgba(255,255,255,0.4)", fontSize: 11 }}> ({points.length}/{history.traffic.length} paired hrs)</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
           {points.length > 0 && (() => {
             // Binned trend line: divide traffic range into bins, compute median per bin
             const NUM_BINS = Math.min(15, Math.max(5, Math.floor(points.length / 15)));
@@ -191,8 +235,12 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
             const trendPath = trendPts.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.tx).toFixed(1)},${y(p.ty).toFixed(1)}`).join(" ");
             const scenarioColor = result.linearFallback ? "#fbbf24" : "#fbbf24";
             return (
-              <div style={card}><strong>Historical traffic vs. metric</strong>
-                <svg viewBox="0 0 570 250" role="img" aria-label="Historical traffic and metric with binned trend line and scenario estimate" style={{ width: "100%", maxHeight: 280, display: "block" }}>
+              <div style={card}><strong>Historical traffic vs. {context.metric.label}</strong>
+                <svg viewBox="0 0 570 260" role="img" aria-label={`Historical traffic and ${context.metric.label} with binned trend line and scenario estimate`} style={{ width: "100%", maxHeight: 290, display: "block" }}>
+                  {/* Y-axis label — horizontal, vertically centered left of chart */}
+                  <text x="5" y="123" textAnchor="start" fill="#60a5fa" fontSize="10" fontWeight="600">
+                    {`Y: ${context.metric.label.length > 13 ? context.metric.label.slice(0, 11) + "…" : context.metric.label} ↑`}
+                  </text>
                   <g aria-label="Traffic axis">
                     {ticks.map(tick => <g key={tick}>
                       <line x1={x(maxX * tick)} y1="40" x2={x(maxX * tick)} y2="205" stroke="#344157" />
@@ -201,24 +249,25 @@ export function SimulationPanel({ context, onClose }: { context: SimulationConte
                   </g>
                   <g aria-label="Metric axis">
                     {ticks.map(tick => <g key={tick}>
-                      <line x1="75" y1={y(maxY * tick)} x2="535" y2={y(maxY * tick)} stroke="#344157" />
-                      <text x="68" y={y(maxY * tick) + 3} textAnchor="end" fill="#cbd5e1" fontSize="10">{tickText(maxY * tick)}</text>
+                      <line x1="120" y1={y(maxY * tick)} x2="535" y2={y(maxY * tick)} stroke="#344157" />
+                      <text x="113" y={y(maxY * tick) + 3} textAnchor="end" fill="#cbd5e1" fontSize="10">{tickText(maxY * tick)}</text>
                     </g>)}
                   </g>
-                  <line x1="75" y1="205" x2="535" y2="205" stroke="#71819b" /><line x1="75" y1="40" x2="75" y2="205" stroke="#71819b" />
-                  {points.map((point, index) => <circle key={index} cx={x(point.traffic)} cy={y(point.value)} r="2" fill="#60a5fa" opacity=".25"><title>{`Traffic ${fmt(point.traffic)}, metric ${fmt(point.value)}`}</title></circle>)}
+                  <line x1="120" y1="205" x2="535" y2="205" stroke="#71819b" /><line x1="120" y1="40" x2="120" y2="205" stroke="#71819b" />
+                  {points.map((point, index) => <circle key={index} cx={x(point.traffic)} cy={y(point.value)} r="2" fill="#60a5fa" opacity=".25"><title>{`Traffic ${fmt(point.traffic)}, ${context.metric.label} ${fmt(point.value)}`}</title></circle>)}
                   {trendPath && <path d={trendPath} fill="none" stroke="#60a5fa" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />}
                   {result.estimate !== null && <line x1={x(result.baselineTraffic)} y1={y(result.baselineValue)} x2={x(result.scenarioTraffic)} y2={y(result.estimate)} stroke={scenarioColor} strokeDasharray="4 4" />}
                   <circle cx={x(result.baselineTraffic)} cy={y(result.baselineValue)} r="5" fill="#60a5fa" stroke="#fff"><title>Observed paired-hour average</title></circle>
                   {result.estimate !== null && <circle cx={x(result.scenarioTraffic)} cy={y(result.estimate)} r="6" fill={scenarioColor} stroke="#fff"><title>Scenario estimate</title></circle>}
-                  <text x="305" y="243" textAnchor="middle" fill="#a9bad4" fontSize="11">X: {history.trafficLabel} →</text>
-                  <text x="75" y="25" fill="#a9bad4" fontSize="11">Y: {context.metric.label} ({history.unit || "units"}) ↑</text>
+                  <text x="327" y="243" textAnchor="middle" fill="#a9bad4" fontSize="11">{history.trafficLabel} →</text>
                 </svg>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 18px", color: "#cbd5e1", fontSize: 12 }}>
-                  <span><span style={{ color: "#60a5fa", opacity: 0.4 }}>●</span> Dots: one hour each</span>
-                  <span><span style={{ color: "#60a5fa" }}>—</span> Trend line: median per traffic band</span>
-                  <span><span style={{ color: "#60a5fa" }}>◉</span> Blue dot: observed average</span>
-                  {result.estimate !== null && <><span><span style={{ color: scenarioColor }}>●</span> Yellow dot: scenario estimate{result.linearFallback ? " (linear)" : ""}</span></>}
+                  <span><strong style={{ color: "#60a5fa" }}>Y-axis:</strong> {context.metric.label}</span>
+                  <span><strong style={{ color: "#a9bad4" }}>X-axis:</strong> {history.trafficLabel}</span>
+                  <span><span style={{ color: "#60a5fa", opacity: 0.4 }}>●</span> Each dot = 1 hour</span>
+                  <span><span style={{ color: "#60a5fa" }}>—</span> Trend (median/band)</span>
+                  <span><span style={{ color: "#60a5fa" }}>◉</span> Observed avg</span>
+                  {result.estimate !== null && <span><span style={{ color: scenarioColor }}>●</span> Scenario{result.linearFallback ? " (linear est.)" : ""}</span>}
                 </div>
                 <div style={{ color: "#cbd5e1", fontSize: 12, marginTop: 6 }}>
                   <span style={{ color: "#60a5fa" }}>Observed average:</span> X {fmt(result.baselineTraffic)}, Y {text(result.baselineValue)}

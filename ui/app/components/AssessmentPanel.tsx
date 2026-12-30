@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useId, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
-import type { Assessment, AssessmentItem, Trend, HeatBucketDetail, PersonaId, HeatMetricConfig, FtrPillSettings } from "../types";
+import type { Assessment, AssessmentItem, Trend, HeatBucketDetail, PersonaId, HeatMetricConfig, FtrPillSettings, StripPillId } from "../types";
 import type { DavisProblemsResult } from "../queries";
 import { HotnessAssistButton, HotnessAssistPanel } from "./HotnessAssist";
 import { HotnessForecastPanel } from "./HotnessForecastPanel";
@@ -45,6 +45,9 @@ interface AssessmentPanelProps {
   deepDiveAnalysisDays?: number;
   disableHistoricalTools?: boolean;
   ftrPills?: FtrPillSettings;
+  stripPills?: { hidden: StripPillId[] };
+  globalHotspotPending?: boolean;
+  onGlobalHotspotHandled?: () => void;
   appName?: string;
 }
 
@@ -69,6 +72,19 @@ function useDrag(initial: { x: number; y: number }) {
   }, []);
 
   return { pos, onDragStart };
+}
+
+// ─── PDF export helpers ──────────────────────────────────────────────────────
+
+function htmlEsc(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function printPanel(title: string, bodyHtml: string) {
+  const w = window.open("", "_blank");
+  if (!w) return;
+  w.document.write(`<!DOCTYPE html><html><head><title>${title}</title><style>body{font-family:Arial,sans-serif;padding:28px;color:#111;line-height:1.65}h1{font-size:20px;margin:0 0 4px}h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#555;margin:18px 0 6px}p,li{font-size:13px;margin:4px 0}pre{font-size:12px;white-space:pre-wrap;line-height:1.65;background:#f5f5f5;padding:14px;border-radius:4px;border:1px solid #ddd}.meta{font-size:11px;color:#888;margin-bottom:18px}.card{padding:10px 14px;margin:6px 0;border-radius:4px;border-left:4px solid #ccc}.card-high{border-left-color:#ef4444;background:#fff5f5}.card-medium{border-left-color:#f59e0b;background:#fffbf0}.card-low{border-left-color:#10b981;background:#f0fdf8}.card-title{font-weight:700;font-size:13px}.card-reason{font-size:11px;color:#555;margin-top:3px}@media print{body{padding:0}}</style></head><body>${bodyHtml}<script>window.onload=function(){window.print()}<\/script></body></html>`);
+  w.document.close();
 }
 
 // ─── Shared helpers ─────────────────────────────────────────────────────────
@@ -250,6 +266,17 @@ function BucketDiagPanel({
               Primary driver: <span style={{ fontWeight: 700, color: lc }}>{perfMetrics[0].label}</span> (+{perfMetrics[0].zScore.toFixed(1)}{String.fromCharCode(963)})
             </div>
           )}
+          {(() => {
+            const br = detail.metrics.find(m => m.bucketRange)?.bucketRange;
+            if (!br) return null;
+            const f = parseDqlTime(br.from);
+            const t = parseDqlTime(br.to);
+            return (
+              <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginTop: 4 }}>
+                {fmtZoomTime(f)} {String.fromCharCode(8212)} {fmtZoomTime(t)}
+              </div>
+            );
+          })()}
         </div>
         <div style={{ textAlign: "right", fontSize: 10, color: "rgba(255,255,255,0.3)" }}>
           {bucketLabel} bucket<br />#{detail.bucketIndex + 1}
@@ -489,15 +516,22 @@ function fmtDuration(ms: number): string {
 }
 
 function ClickableHeatStrip({
-  scores, bucketDetails, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, onZoomRange, visible,
+  scores, bucketDetails, bucketLabel, selectedBucket, onSelectBucket, onAssist, onDeepDive, onForecast, onCalendar, onHotspot, onQuietNow, onPattern, onBriefing, onWorstBucket, onWhatNow, onHandoff, deploymentBuckets, davisProblemCounts, davisProblems, flashBucket, onZoomRange, visible,
 }: {
   scores: number[]; bucketLabel: string; selectedBucket: number | null;
   bucketDetails: HeatBucketDetail[];
   onSelectBucket: (i: number | null) => void;
-  onAssist: () => void;
-  onDeepDive: () => void;
+  onAssist?: () => void;
+  onDeepDive?: () => void;
   onForecast?: () => void;
   onCalendar?: () => void;
+  onHotspot?: () => void;
+  onQuietNow?: () => void;
+  onPattern?: () => void;
+  onBriefing?: () => void;
+  onWorstBucket?: () => void;
+  onWhatNow?: () => void;
+  onHandoff?: () => void;
   persona?: PersonaId;
   deploymentBuckets?: boolean[] | null;
   davisProblemCounts?: number[] | null;
@@ -600,8 +634,15 @@ function ClickableHeatStrip({
           <span style={{ fontSize: 11, color: "rgba(255,255,255,0.55)" }}>Select a bucket to investigate {String.fromCharCode(183)} drag to zoom ({scores.length} intervals)</span>
         </div>
         <div style={{ display: "flex", gap: 6 }}>
-          <button onClick={onDeepDive} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }}><span aria-hidden="true">🔬</span> Deep Dive</button>
-          <HotnessAssistButton onClick={onAssist} />
+          {onHotspot && <button onClick={onHotspot} style={{ background: "rgba(255,73,154,0.15)", border: "1px solid rgba(255,73,154,0.5)", borderRadius: 6, color: "#FF3D9A", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Auto-select hottest bucket and open FTR for the top deviated metric">🔥 Hotspot</button>}
+          {onQuietNow && <button onClick={onQuietNow} style={{ background: "rgba(52,211,153,0.12)", border: "1px solid rgba(52,211,153,0.4)", borderRadius: 6, color: "#34D399", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Open FTR for the most-recovered metric in the quietest bucket">🌙 Quiet Now</button>}
+          {onWorstBucket && <button onClick={onWorstBucket} style={{ background: "rgba(251,191,36,0.12)", border: "1px solid rgba(251,191,36,0.4)", borderRadius: 6, color: "#FBBF24", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Show top 5 hottest buckets with their primary drivers">📊 Worst Buckets</button>}
+          {onPattern && <button onClick={onPattern} style={{ background: "rgba(139,92,246,0.12)", border: "1px solid rgba(139,92,246,0.4)", borderRadius: 6, color: "#a78bfa", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Open All-Bucket Patterns analysis">🗂 Patterns</button>}
+          {onBriefing && <button onClick={onBriefing} style={{ background: "rgba(99,102,241,0.12)", border: "1px solid rgba(99,102,241,0.4)", borderRadius: 6, color: "#818cf8", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Assessment summary briefing">📋 Briefing</button>}
+          {onWhatNow && <button onClick={onWhatNow} style={{ background: "rgba(16,185,129,0.12)", border: "1px solid rgba(16,185,129,0.45)", borderRadius: 6, color: "#10b981", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Suggested next actions based on current findings">🧭 What Now?</button>}
+          {onHandoff && <button onClick={onHandoff} style={{ background: "rgba(234,179,8,0.12)", border: "1px solid rgba(234,179,8,0.4)", borderRadius: 6, color: "#eab308", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }} title="Generate shift handoff summary for Slack">📤 Handoff</button>}
+          {onDeepDive && <button onClick={onDeepDive} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.5)", borderRadius: 6, color: "#7ab4ff", fontSize: 11, fontWeight: 700, padding: "4px 10px", cursor: "pointer" }}><span aria-hidden="true">🔬</span> Deep Dive</button>}
+          {onAssist && <HotnessAssistButton onClick={onAssist} />}
           {onCalendar && (
             <button
               onClick={onCalendar}
@@ -710,7 +751,11 @@ function ClickableHeatStrip({
                 {/* Bar area */}
                 <div style={{ flex: 1, display: "flex", alignItems: "flex-end" }}>
                   <div
-                    title={`Bucket ${i + 1}: Z=${z.toFixed(2)}${hasDeploy ? " · deployment" : ""}${problemCount > 0 ? ` · ${problemCount} problem${problemCount !== 1 ? "s" : ""} opened` : ""} — click to investigate or drag to zoom`}
+                    title={(() => {
+                      const br = bucketDetails[i]?.metrics.find(m => m.bucketRange)?.bucketRange;
+                      const timeRange = br ? ` · ${fmtZoomTime(parseDqlTime(br.from))} – ${fmtZoomTime(parseDqlTime(br.to))}` : "";
+                      return `Bucket ${i + 1}: Z=${z.toFixed(2)}${timeRange}${hasDeploy ? " · deployment" : ""}${problemCount > 0 ? ` · ${problemCount} problem${problemCount !== 1 ? "s" : ""} opened` : ""} — click to investigate or drag to zoom`;
+                    })()}
                     style={{
                       width: "100%", height: `${Math.max(8, (z / maxZ) * 100)}%`,
                       background: barColor(z), borderRadius: 2,
@@ -1443,7 +1488,7 @@ function SectionHeader({ title, description, expanded, controls, onToggle, summa
   );
 }
 
-export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills, appName = "" }: AssessmentPanelProps) {
+export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, bucketMs = 60000, persona, personaLabel = "NavigatorIQ", heatMetrics, deploymentBuckets, davisProblemCounts, davisProblems, onUpdateThreshold, healthReadings, getHotnessHistory, from = "now()-2h", to = "now()", onZoomRange, deepDiveRiskZ = 1.5, deepDiveLookback = 3, deepDiveAnalysisDays, disableHistoricalTools = false, ftrPills, stripPills, globalHotspotPending = false, onGlobalHotspotHandled, appName = "" }: AssessmentPanelProps) {
   const watchpointContext = useWatchpoints();
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -1454,6 +1499,26 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [flashBucket, setFlashBucket] = useState<number | null>(null);
   const [focusRed, setFocusRed] = useState(false);
+  const [hotspotBucketIdx, setHotspotBucketIdx] = useState(0);
+  const [hotspotExplore, setHotspotExplore] = useState<
+    | { kind: "metric"; key: string; label: string; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"]; dimensionConfig?: { dimensions: string; label?: string }; drilldownLinkTemplate?: string }
+    | { kind: "dql"; query: string; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
+    | { kind: "conversion"; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
+    | null
+  >(null);
+  const [quietBucketIdx, setQuietBucketIdx] = useState(0);
+  const [quietExplore, setQuietExplore] = useState<
+    | { kind: "metric"; key: string; label: string; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"]; dimensionConfig?: { dimensions: string; label?: string }; drilldownLinkTemplate?: string }
+    | { kind: "dql"; query: string; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
+    | { kind: "conversion"; metric: HeatMetricConfig; bucketRange?: HeatBucketDetail["metrics"][number]["bucketRange"] }
+    | null
+  >(null);
+  const [worstBucketOpen, setWorstBucketOpen] = useState(false);
+  const [briefingOpen, setBriefingOpen] = useState(false);
+  const [patternOpen, setPatternOpen] = useState(false);
+  const [whatNowOpen, setWhatNowOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffCopied, setHandoffCopied] = useState(false);
   const [activityOpen, setActivityOpen] = useState(true);
   const [timeframeOpen, setTimeframeOpen] = useState(false);
   const sectionId = useId();
@@ -1471,6 +1536,10 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
   const assistDrag = useDrag({ x: 50, y: 90 });
   const forecastDrag = useDrag({ x: 20, y: 160 });
   const calendarDrag = useDrag({ x: 60, y: 200 });
+  const briefingDrag = useDrag({ x: 40, y: 100 });
+  const worstBucketDrag = useDrag({ x: 40, y: 100 });
+  const whatNowDrag = useDrag({ x: 60, y: 120 });
+  const handoffDrag = useDrag({ x: 60, y: 140 });
 
   const handleSelectBucket = useCallback((i: number | null) => {
     if (i === null) {
@@ -1493,6 +1562,169 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
     if (getHotnessHistory) return getHotnessHistory(days);
     return assessment.heatScores;
   }, [assessment.heatScores, getHotnessHistory]);
+
+  const handleHotspot = useCallback((): boolean => {
+    const scores = assessment.heatScores;
+    if (!scores.length) return false;
+    const hotIdx = scores.reduce((pi, v, i, arr) => v > arr[pi] ? i : pi, 0);
+    const detail = assessment.bucketDetails[hotIdx];
+    if (!detail) return false;
+    // Take the highest z-score non-traffic metric regardless of threshold
+    const topM = [...detail.metrics.filter(m => !m.isTraffic)].sort((a, b) => b.zScore - a.zScore)[0];
+    if (!topM || !topM.metricKey) return false;
+    setSelectedBucket(hotIdx);
+    setHotspotBucketIdx(hotIdx);
+    const metric = heatMetrics?.find(hm => hm.label === topM.label);
+    const intervalMinutes = Math.round(bucketMs / 60000);
+    if (metric && (metric.type === "dql" || metric.dqlQuery?.trim())) {
+      const q = buildDqlDrilldownQuery(metric, from, to, `${intervalMinutes}m`);
+      if (q) { setHotspotExplore({ kind: "dql", query: q, metric, bucketRange: topM.bucketRange }); return true; }
+    }
+    if (metric && buildConversionDrilldownQuery(metric, metric.dimensionConfig?.dimensions?.trim() || "dimension", from, to, `${intervalMinutes}m`)) {
+      setHotspotExplore({ kind: "conversion", metric, bucketRange: topM.bucketRange }); return true;
+    }
+    const key = metric?.metricKey === "dt.service.request.failure_count" && metric.type === "ratio" && metric.denominatorKey === "dt.service.request.count"
+      ? "dt.service.request.failure_rate"
+      : topM.metricKey === "dt.service.response.time" ? "dt.service.request.response_time" : topM.metricKey;
+    setHotspotExplore({ kind: "metric", key, label: topM.label, bucketRange: topM.bucketRange, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
+    return true;
+  }, [assessment.heatScores, assessment.bucketDetails, heatMetrics, bucketMs, from, to]);
+
+  // Auto-trigger hotspot when Global HotSpot switches to this persona.
+  // handleHotspot intentionally omitted from deps — it's a stable useCallback; adding it
+  // causes the effect to re-fire on every partial data load and clears the pending flag early.
+  useEffect(() => {
+    if (globalHotspotPending && assessment.heatScores.length > 0 && assessment.bucketDetails.length > 0 && !isLoading) {
+      const opened = handleHotspot();
+      if (opened) onGlobalHotspotHandled?.();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [globalHotspotPending, assessment.heatScores.length, assessment.bucketDetails.length, isLoading]);
+
+  const handleQuietNow = useCallback(() => {
+    const scores = assessment.heatScores;
+    if (!scores.length) return;
+    const quietIdx = scores.reduce((pi, v, i, arr) => v < arr[pi] ? i : pi, 0);
+    const detail = assessment.bucketDetails[quietIdx];
+    if (!detail) return;
+    const nonTraffic = detail.metrics.filter(m => !m.isTraffic);
+    if (!nonTraffic.length) return;
+    const topM = [...nonTraffic].sort((a, b) => a.zScore - b.zScore)[0];
+    if (!topM?.metricKey) return;
+    setQuietBucketIdx(quietIdx);
+    const metric = heatMetrics?.find(hm => hm.label === topM.label);
+    const intervalMinutes = Math.round(bucketMs / 60000);
+    if (metric && (metric.type === "dql" || metric.dqlQuery?.trim())) {
+      const q = buildDqlDrilldownQuery(metric, from, to, `${intervalMinutes}m`);
+      if (q) { setQuietExplore({ kind: "dql", query: q, metric, bucketRange: topM.bucketRange }); return; }
+    }
+    if (metric && buildConversionDrilldownQuery(metric, metric.dimensionConfig?.dimensions?.trim() || "dimension", from, to, `${intervalMinutes}m`)) {
+      setQuietExplore({ kind: "conversion", metric, bucketRange: topM.bucketRange }); return;
+    }
+    const key = metric?.metricKey === "dt.service.request.failure_count" && metric.type === "ratio" && metric.denominatorKey === "dt.service.request.count"
+      ? "dt.service.request.failure_rate"
+      : topM.metricKey === "dt.service.response.time" ? "dt.service.request.response_time" : topM.metricKey;
+    setQuietExplore({ kind: "metric", key, label: topM.label, bucketRange: topM.bucketRange, dimensionConfig: metric?.dimensionConfig, drilldownLinkTemplate: metric?.drilldownLinkTemplate });
+  }, [assessment.heatScores, assessment.bucketDetails, heatMetrics, bucketMs, from, to]);
+
+  // ─── What Now suggestions ─────────────────────────────────────────────────
+  interface WhatNowSuggestion { priority: "high" | "medium" | "low"; icon: string; title: string; reasoning: string; actionKey?: "davis" | "traces" | "patterns" | "deepDive" | "forecast"; }
+  const whatNowSuggestions = useMemo((): WhatNowSuggestion[] => {
+    const scores = assessment.heatScores;
+    if (!scores.length) return [];
+    const hotIdx = scores.reduce((pi, v, i, arr) => v > arr[pi] ? i : pi, 0);
+    const hotScore = scores[hotIdx];
+    const detail = assessment.bucketDetails[hotIdx];
+    const suggestions: WhatNowSuggestion[] = [];
+
+    // Active Davis problems
+    if (davisProblems && davisProblems.count > 0) {
+      suggestions.push({ priority: "high", icon: "🚨", title: `${davisProblems.count} active Davis problem${davisProblems.count > 1 ? "s" : ""} — investigate immediately`, reasoning: davisProblems.titles.slice(0, 2).join(" · "), actionKey: "davis" });
+    }
+
+    // Deployment near hot bucket
+    if (deploymentBuckets?.[hotIdx] || (hotIdx > 0 && deploymentBuckets?.[hotIdx - 1])) {
+      suggestions.push({ priority: "high", icon: "🚀", title: "Deployment detected near peak bucket — consider rollback", reasoning: `A deployment was recorded in or just before bucket ${hotIdx + 1}, which has the highest heat score (${hotScore.toFixed(2)}σ)`, actionKey: "traces" });
+    }
+
+    // Error-dominant spike
+    const errorMs = detail?.metrics.filter(m => !m.isTraffic && m.zScore > 1.5 && /error|fail/i.test(m.label)) ?? [];
+    if (errorMs.length) {
+      suggestions.push({ priority: "high", icon: "🔴", title: `Open distributed traces — ${errorMs[0].label} is at ${errorMs[0].zScore.toFixed(1)}σ`, reasoning: "Traces will show which requests are failing and which downstream calls are involved", actionKey: "traces" });
+    }
+
+    // Latency without traffic
+    const latMs = detail?.metrics.filter(m => !m.isTraffic && m.zScore > 1.5 && /latenc|response.time/i.test(m.label)) ?? [];
+    const trafMs = detail?.metrics.filter(m => m.isTraffic && m.zScore > 1) ?? [];
+    if (latMs.length && !trafMs.length) {
+      suggestions.push({ priority: "high", icon: "⏱", title: "Latency spike without traffic increase — check upstream dependencies", reasoning: "When latency rises without traffic, the cause is usually a slow dependency, database query, or resource contention", actionKey: "deepDive" });
+    }
+
+    // Multiple buckets elevated — suggest patterns
+    const elevatedCount = scores.filter(z => z >= 1.5).length;
+    if (elevatedCount >= 3) {
+      suggestions.push({ priority: "medium", icon: "🗂", title: `Run All-Bucket Patterns — ${elevatedCount} buckets are elevated`, reasoning: "Patterns will reveal whether this is a recurring issue or a new trend, and show peak hours and affected services", actionKey: "patterns" });
+    }
+
+    // Critical items without other high suggestions
+    if (assessment.redItems.length > 0 && suggestions.filter(s => s.priority === "high").length === 0) {
+      suggestions.push({ priority: "high", icon: "🔴", title: `${assessment.redItems.length} critical metric${assessment.redItems.length > 1 ? "s" : ""} — open Deep Dive to find root cause`, reasoning: assessment.redItems.slice(0, 2).map(i => i.title).join(" · "), actionKey: "deepDive" });
+    }
+
+    // Healthy but traffic elevated — reassure
+    if (hotScore < 1.5 && trafMs.length && assessment.redItems.length === 0) {
+      suggestions.push({ priority: "low", icon: "✅", title: "Traffic elevated but all SLOs are holding — continue monitoring", reasoning: "No metric degradation detected alongside the traffic increase. Recheck in 15–30 minutes if traffic remains elevated" });
+    }
+
+    // Forecast if single metric is trending up across buckets
+    if (assessment.heatScores.length >= 4) {
+      const last3 = scores.slice(-3);
+      const trending = last3.every((v, i) => i === 0 || v > last3[i - 1]);
+      if (trending && last3[2] > 1.0) {
+        suggestions.push({ priority: "medium", icon: "📈", title: "Heat is trending up across recent buckets — run Forecast", reasoning: "The last 3 intervals show rising heat. Use Forecast to project whether this continues or self-corrects", actionKey: "forecast" });
+      }
+    }
+
+    return suggestions.sort((a, b) => ({ high: 0, medium: 1, low: 2 }[a.priority] - { high: 0, medium: 1, low: 2 }[b.priority])).slice(0, 5);
+  }, [assessment, davisProblems, deploymentBuckets]);
+
+  // ─── Handoff message builder ───────────────────────────────────────────────
+  const buildHandoffText = useCallback(() => {
+    const scores = assessment.heatScores;
+    const topBuckets = [...scores.map((z, i) => ({ z, i }))].sort((a, b) => b.z - a.z).slice(0, 3);
+    const ts = new Date().toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const lines: string[] = [
+      `*NavigatorIQ Shift Handoff — ${personaLabel} — ${ts}*`,
+      `> Health: ${assessment.overallHealth === "red" ? "🔴 Critical" : assessment.overallHealth === "yellow" ? "🟡 Warning" : "🟢 Healthy"} · ${assessment.redItems.length} critical · ${assessment.yellowItems.length} warning · ${assessment.greenItems.length} healthy`,
+      "",
+    ];
+    if (topBuckets.length) {
+      lines.push("*Top Activity Buckets:*");
+      topBuckets.forEach(({ z, i }) => {
+        const detail = assessment.bucketDetails[i];
+        const topM = detail?.metrics.filter(m => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore)[0];
+        const deploy = deploymentBuckets?.[i] ? " 🚀" : "";
+        lines.push(`• Bucket ${i + 1}${deploy} — *${z.toFixed(2)}σ*${topM ? ` — ${topM.label} +${topM.zScore.toFixed(1)}σ` : ""}`);
+      });
+      lines.push("");
+    }
+    if (davisProblems && davisProblems.count > 0) {
+      lines.push(`*Active Davis Problems:* ${davisProblems.count} open`);
+      davisProblems.titles.slice(0, 3).forEach(t => lines.push(`• ${t}`));
+      lines.push("");
+    }
+    if (assessment.redItems.length) {
+      lines.push("*Critical Metrics:*");
+      assessment.redItems.slice(0, 4).forEach(item => lines.push(`• ${item.title}`));
+      lines.push("");
+    }
+    if (assessment.narrative) {
+      lines.push(`*Analysis:* ${assessment.narrative}`);
+      lines.push("");
+    }
+    lines.push(`_Generated by NavigatorIQ v${assessment.heatScores.length ? assessment.heatScores.length + " buckets analyzed" : "assessment"}_`);
+    return lines.join("\n");
+  }, [assessment, personaLabel, davisProblems, deploymentBuckets]);
 
   if (isLoading) {
     return <LoadingSpinner message="Running assessment queries…" size="lg" />;
@@ -1552,10 +1784,17 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
           bucketLabel={assessment.bucketLabel}
           selectedBucket={selectedBucket}
           onSelectBucket={handleSelectBucket}
-          onAssist={() => setAssistOpen(true)}
-          onDeepDive={() => { setPriorityCandidate(null); setDeepDiveOpen(true); }}
-          onForecast={disableHistoricalTools ? undefined : () => setForecastOpen(true)}
-          onCalendar={disableHistoricalTools ? undefined : () => setCalendarOpen(true)}
+          onAssist={stripPills?.hidden.includes("hotnessAssist") ? undefined : () => setAssistOpen(true)}
+          onDeepDive={stripPills?.hidden.includes("deepDive") ? undefined : () => { setPriorityCandidate(null); setDeepDiveOpen(true); }}
+          onForecast={(disableHistoricalTools || stripPills?.hidden.includes("forecast")) ? undefined : () => setForecastOpen(true)}
+          onCalendar={(disableHistoricalTools || stripPills?.hidden.includes("heatmap")) ? undefined : () => setCalendarOpen(true)}
+          onHotspot={(assessment.heatScores.length > 0 && !stripPills?.hidden.includes("hotspot")) ? handleHotspot : undefined}
+          onQuietNow={(assessment.heatScores.length > 0 && !stripPills?.hidden.includes("quietNow")) ? handleQuietNow : undefined}
+          onPattern={stripPills?.hidden.includes("patterns") ? undefined : () => setPatternOpen(true)}
+          onBriefing={stripPills?.hidden.includes("briefing") ? undefined : () => setBriefingOpen(true)}
+          onWorstBucket={(assessment.heatScores.length > 0 && !stripPills?.hidden.includes("worstBuckets")) ? () => setWorstBucketOpen(true) : undefined}
+          onWhatNow={(assessment.heatScores.length > 0 && !stripPills?.hidden.includes("whatNow")) ? () => setWhatNowOpen(true) : undefined}
+          onHandoff={stripPills?.hidden.includes("handoff") ? undefined : () => { setHandoffCopied(false); setHandoffOpen(true); }}
           deploymentBuckets={deploymentBuckets}
           davisProblemCounts={davisProblemCounts}
           davisProblems={davisProblems}
@@ -1680,6 +1919,225 @@ export function AssessmentPanel({ assessment, isLoading, isPartial, onForecast, 
       )}
 
       {deepDiveOpen && <DeepDivePanel metrics={heatMetrics ?? []} candidates={priorityCandidate ? [priorityCandidate] : deepDiveCandidates} resolveTarget={resolveDeepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} showAllBucketPatterns onClose={() => { setDeepDiveOpen(false); setPriorityCandidate(null); }} />}
+      {patternOpen && <DeepDivePanel metrics={heatMetrics ?? []} candidates={deepDiveCandidates} resolveTarget={resolveDeepDiveTarget} from={from} to={to} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} showAllBucketPatterns initialMode="patterns" onClose={() => setPatternOpen(false)} />}
+
+      {/* Hotspot FTR modals */}
+      {hotspotExplore?.kind === "metric" && (
+        <ExploreModal metricKey={hotspotExplore.key} metricLabel={hotspotExplore.label} personaLabel={personaLabel} from={from} to={to} dimensionConfig={hotspotExplore.dimensionConfig} drilldownLinkTemplate={hotspotExplore.drilldownLinkTemplate} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); }} />
+      )}
+      {hotspotExplore?.kind === "dql" && (
+        <DqlExploreModal query={hotspotExplore.query} metric={hotspotExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); }} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
+      )}
+      {hotspotExplore?.kind === "conversion" && (
+        <ConversionExploreModal metric={hotspotExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={hotspotExplore.bucketRange?.from} bucketTo={hotspotExplore.bucketRange?.to} interval={`${Math.round(bucketMs / 60000)}m`} onClose={() => { setHotspotExplore(null); setSelectedBucket(null); }} heatMetrics={heatMetrics} bucketIndex={hotspotBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
+      )}
+
+      {/* Quiet Now FTR modals */}
+      {quietExplore?.kind === "metric" && (
+        <ExploreModal metricKey={quietExplore.key} metricLabel={quietExplore.label} personaLabel={personaLabel} from={from} to={to} dimensionConfig={quietExplore.dimensionConfig} drilldownLinkTemplate={quietExplore.drilldownLinkTemplate} heatMetrics={heatMetrics} bucketIndex={quietBucketIdx} bucketMs={bucketMs} bucketFrom={quietExplore.bucketRange?.from} bucketTo={quietExplore.bucketRange?.to} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} onClose={() => setQuietExplore(null)} />
+      )}
+      {quietExplore?.kind === "dql" && (
+        <DqlExploreModal query={quietExplore.query} metric={quietExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={quietExplore.bucketRange?.from} bucketTo={quietExplore.bucketRange?.to} onClose={() => setQuietExplore(null)} heatMetrics={heatMetrics} bucketIndex={quietBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
+      )}
+      {quietExplore?.kind === "conversion" && (
+        <ConversionExploreModal metric={quietExplore.metric} personaLabel={personaLabel} from={from} to={to} bucketFrom={quietExplore.bucketRange?.from} bucketTo={quietExplore.bucketRange?.to} interval={`${Math.round(bucketMs / 60000)}m`} onClose={() => setQuietExplore(null)} heatMetrics={heatMetrics} bucketIndex={quietBucketIdx} bucketMs={bucketMs} riskZ={deepDiveRiskZ} lookback={deepDiveLookback} analysisDays={computedDeepDiveAnalysisDays} ftrPills={ftrPills} />
+      )}
+
+      {/* Briefing panel */}
+      {briefingOpen && createPortal(
+        <PopupWindow style={{ position: "fixed", left: briefingDrag.pos.x, top: briefingDrag.pos.y, zIndex: 9990, background: "#14182e", border: "1px solid rgba(99,102,241,0.4)", borderRadius: 12, color: "#e8eeff", width: 520, maxWidth: "90vw", padding: 20, fontSize: 13 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, cursor: "grab" }} onMouseDown={briefingDrag.onDragStart}>
+            <strong style={{ fontSize: 16 }}>📋 Assessment Briefing</strong>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <button onClick={() => {
+                const h = assessment.overallHealth;
+                const healthLabel = h === "red" ? "Critical" : h === "yellow" ? "Warning" : "Healthy";
+                let html = `<h1>Assessment Briefing \u2014 ${htmlEsc(personaLabel)}</h1><p class="meta">Generated: ${new Date().toLocaleString()}</p>`;
+                html += `<p><strong>Overall Health:</strong> ${healthLabel}</p>`;
+                html += `<p>Critical: <strong>${assessment.redItems.length}</strong> &nbsp;|&nbsp; Warning: <strong>${assessment.yellowItems.length}</strong> &nbsp;|&nbsp; Healthy: <strong>${assessment.greenItems.length}</strong></p>`;
+                const topBuckets = [...assessment.heatScores.map((z, i) => ({ z, i }))].sort((a, b) => b.z - a.z).slice(0, 5);
+                if (topBuckets.length) {
+                  html += `<h3>Top 5 Hottest Buckets</h3><ol>`;
+                  topBuckets.forEach(({ z, i }) => {
+                    const d = assessment.bucketDetails[i];
+                    const topM = d?.metrics.filter(m => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore)[0];
+                    html += `<li>Bucket ${i + 1} \u2014 ${z.toFixed(2)}\u03C3${topM ? ` \u2014 ${htmlEsc(topM.label)} (${topM.zScore.toFixed(2)}\u03C3)` : ""}</li>`;
+                  });
+                  html += `</ol>`;
+                }
+                if (assessment.narrative) html += `<h3>Narrative</h3><p>${htmlEsc(assessment.narrative)}</p>`;
+                printPanel(`Assessment Briefing \u2014 ${personaLabel}`, html);
+              }} style={{ background: "rgba(99,102,241,0.15)", border: "1px solid rgba(99,102,241,0.4)", borderRadius: 5, color: "#818cf8", fontSize: 11, fontWeight: 600, padding: "3px 9px", cursor: "pointer" }}>📄 PDF</button>
+              <PopupCloseButton onClick={() => setBriefingOpen(false)} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 22 }}>×</PopupCloseButton>
+            </div>
+          </div>
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "rgba(255,255,255,0.35)", marginBottom: 6 }}>Overall Health</div>
+            <HealthBadge health={assessment.overallHealth} />
+          </div>
+          <div style={{ display: "flex", gap: 16, marginBottom: 16 }}>
+            {[{ v: assessment.redItems.length, label: "Critical", color: "#F87171" }, { v: assessment.yellowItems.length, label: "Warning", color: "#FBBF24" }, { v: assessment.greenItems.length, label: "Healthy", color: "#34D399" }].map(s => (
+              <div key={s.label} style={{ textAlign: "center" as const }}>
+                <div style={{ fontSize: 22, fontWeight: 700, color: s.color }}>{s.v}</div>
+                <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)" }}>{s.label}</div>
+              </div>
+            ))}
+          </div>
+          {assessment.heatScores.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "rgba(255,255,255,0.35)", marginBottom: 6 }}>Top 5 Hottest Buckets</div>
+              {[...assessment.heatScores.map((z, i) => ({ z, i }))].sort((a, b) => b.z - a.z).slice(0, 5).map(({ z, i }, rank) => {
+                const detail = assessment.bucketDetails[i];
+                const topM = detail?.metrics.filter(m => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore)[0];
+                return (
+                  <div key={i} style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 5, fontSize: 12 }}>
+                    <span style={{ color: "rgba(255,255,255,0.3)", minWidth: 14 }}>{rank + 1}.</span>
+                    <span style={{ color: "rgba(255,255,255,0.7)" }}>Bucket {i + 1}</span>
+                    <span style={{ color: z >= 2.5 ? "#FF073A" : z >= 1.5 ? "#FF3D9A" : "#FFF04D", fontWeight: 700 }}>{z.toFixed(2)}σ</span>
+                    {topM && <span style={{ color: "rgba(255,255,255,0.4)", fontSize: 11 }}>· {topM.label} ({topM.zScore.toFixed(2)}σ)</span>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {assessment.narrative && (
+            <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: 12, fontSize: 12, color: "rgba(255,255,255,0.6)", lineHeight: 1.6 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "rgba(255,255,255,0.35)", marginBottom: 6 }}>Narrative</div>
+              {assessment.narrative}
+            </div>
+          )}
+        </PopupWindow>,
+        document.body
+      )}
+
+      {/* Worst Buckets panel */}
+      {worstBucketOpen && createPortal(
+        <PopupWindow style={{ position: "fixed", left: worstBucketDrag.pos.x, top: worstBucketDrag.pos.y, zIndex: 9990, background: "#14182e", border: "1px solid rgba(251,191,36,0.4)", borderRadius: 12, color: "#e8eeff", width: 480, maxWidth: "90vw", padding: 20, fontSize: 13 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, cursor: "grab" }} onMouseDown={worstBucketDrag.onDragStart}>
+            <strong style={{ fontSize: 16 }}>📊 Worst Buckets</strong>
+            <PopupCloseButton onClick={() => setWorstBucketOpen(false)} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 22 }}>×</PopupCloseButton>
+          </div>
+          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 12 }}>Top 5 hottest {assessment.bucketLabel} intervals by heat score. Click to select a bucket.</div>
+          {[...assessment.heatScores.map((z, i) => ({ z, i }))].sort((a, b) => b.z - a.z).slice(0, 5).map(({ z, i }, rank) => {
+            const detail = assessment.bucketDetails[i];
+            const drivers = detail?.metrics.filter(m => !m.isTraffic && m.zScore > 0).sort((a, b) => b.zScore - a.zScore).slice(0, 3) ?? [];
+            return (
+              <button key={i} onClick={() => { handleSelectBucket(i); setWorstBucketOpen(false); }} style={{ display: "block", width: "100%", textAlign: "left" as const, background: selectedBucket === i ? "rgba(251,191,36,0.1)" : "rgba(255,255,255,0.03)", border: `1px solid ${selectedBucket === i ? "rgba(251,191,36,0.4)" : "rgba(255,255,255,0.08)"}`, borderRadius: 8, padding: "10px 14px", marginBottom: 8, cursor: "pointer", color: "#e8eeff" }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 4 }}>
+                  <span style={{ color: "rgba(255,255,255,0.3)", fontSize: 11 }}>#{rank + 1}</span>
+                  <span style={{ fontWeight: 700 }}>Bucket {i + 1}</span>
+                  <span style={{ color: z >= 2.5 ? "#FF073A" : z >= 1.5 ? "#FF3D9A" : "#FFF04D", fontWeight: 700, fontSize: 15 }}>{z.toFixed(2)}σ</span>
+                </div>
+                {drivers.length > 0 && (
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>
+                    {drivers.map(m => `${m.label} (${m.zScore.toFixed(1)}σ)`).join(" · ")}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </PopupWindow>,
+        document.body
+      )}
+
+      {/* What Now panel */}
+      {whatNowOpen && createPortal(
+        <PopupWindow style={{ position: "fixed", left: whatNowDrag.pos.x, top: whatNowDrag.pos.y, zIndex: 9990, background: "#14182e", border: "1px solid rgba(16,185,129,0.4)", borderRadius: 12, color: "#e8eeff", width: 520, maxWidth: "92vw", padding: 20, fontSize: 13 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, cursor: "grab" }} onMouseDown={whatNowDrag.onDragStart}>
+            <div>
+              <strong style={{ fontSize: 16 }}>🧭 What Now?</strong>
+              <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>Suggested next actions based on current findings</div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button onClick={() => {
+                let html = `<h1>What Now? \u2014 ${htmlEsc(personaLabel)}</h1><p class="meta">Generated: ${new Date().toLocaleString()}</p>`;
+                if (whatNowSuggestions.length === 0) {
+                  html += `<p>No specific actions identified \u2014 system appears healthy.</p>`;
+                } else {
+                  whatNowSuggestions.forEach(s => {
+                    html += `<div class="card card-${s.priority}"><p class="card-title">${htmlEsc(s.icon)} ${htmlEsc(s.title)}</p><p class="card-reason">${htmlEsc(s.reasoning)}</p></div>`;
+                  });
+                }
+                html += `<p style="font-size:11px;color:#aaa;margin-top:16px">Suggestions are rule-based: Davis problems, deployments, metric patterns, and trend direction.</p>`;
+                printPanel(`What Now? \u2014 ${personaLabel}`, html);
+              }} style={{ background: "rgba(16,185,129,0.12)", border: "1px solid rgba(16,185,129,0.35)", borderRadius: 5, color: "#10b981", fontSize: 11, fontWeight: 600, padding: "3px 9px", cursor: "pointer" }}>📄 PDF</button>
+              <PopupCloseButton onClick={() => setWhatNowOpen(false)} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 22 }}>×</PopupCloseButton>
+            </div>
+          </div>
+          {whatNowSuggestions.length === 0 ? (
+            <div style={{ color: "rgba(255,255,255,0.4)", textAlign: "center" as const, padding: "16px 0" }}>No specific actions identified — system appears healthy.</div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column" as const, gap: 10 }}>
+              {whatNowSuggestions.map((s, i) => (
+                <div key={i} style={{ background: s.priority === "high" ? "rgba(239,68,68,0.07)" : s.priority === "medium" ? "rgba(251,191,36,0.07)" : "rgba(16,185,129,0.07)", border: `1px solid ${s.priority === "high" ? "rgba(239,68,68,0.25)" : s.priority === "medium" ? "rgba(251,191,36,0.2)" : "rgba(16,185,129,0.2)"}`, borderRadius: 8, padding: "10px 14px" }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                    <span style={{ fontSize: 18, flexShrink: 0, marginTop: 1 }}>{s.icon}</span>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 3 }}>{s.title}</div>
+                      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", lineHeight: 1.5 }}>{s.reasoning}</div>
+                      {s.actionKey && (
+                        <div style={{ marginTop: 8 }}>
+                          {s.actionKey === "davis" && (
+                            <button onClick={() => { try { window.open(`${getEnvironmentUrl()}/ui/apps/dynatrace.davis.problems/`, "_blank", "noopener,noreferrer"); } catch { window.open(`/ui/apps/dynatrace.davis.problems/`, "_blank", "noopener,noreferrer"); } }} style={{ background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.4)", borderRadius: 5, color: "#f87171", fontSize: 11, fontWeight: 600, padding: "3px 10px", cursor: "pointer" }}>🚨 Open Davis Problems →</button>
+                          )}
+                          {s.actionKey === "traces" && (
+                            <button onClick={() => { try { window.open(`${getEnvironmentUrl()}/ui/apps/dynatrace.distributed-tracing/`, "_blank", "noopener,noreferrer"); } catch { window.open(`/ui/apps/dynatrace.distributed-tracing/`, "_blank", "noopener,noreferrer"); } }} style={{ background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.4)", borderRadius: 5, color: "#f87171", fontSize: 11, fontWeight: 600, padding: "3px 10px", cursor: "pointer" }}>🔍 Open Distributed Traces →</button>
+                          )}
+                          {s.actionKey === "patterns" && (
+                            <button onClick={() => { setPatternOpen(true); setWhatNowOpen(false); }} style={{ background: "rgba(139,92,246,0.15)", border: "1px solid rgba(139,92,246,0.4)", borderRadius: 5, color: "#a78bfa", fontSize: 11, fontWeight: 600, padding: "3px 10px", cursor: "pointer" }}>🗂 Open Patterns →</button>
+                          )}
+                          {s.actionKey === "deepDive" && (
+                            <button onClick={() => { setPriorityCandidate(null); setDeepDiveOpen(true); setWhatNowOpen(false); }} style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.4)", borderRadius: 5, color: "#7ab4ff", fontSize: 11, fontWeight: 600, padding: "3px 10px", cursor: "pointer" }}>🔬 Open Deep Dive →</button>
+                          )}
+                          {s.actionKey === "forecast" && (
+                            <button onClick={() => { setForecastOpen(true); setWhatNowOpen(false); }} style={{ background: "rgba(99,102,241,0.15)", border: "1px solid rgba(99,102,241,0.4)", borderRadius: 5, color: "#a5b4fc", fontSize: 11, fontWeight: 600, padding: "3px 10px", cursor: "pointer" }}>📈 Open Forecast →</button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ marginTop: 10, fontSize: 10, color: "rgba(255,255,255,0.25)", borderTop: "1px solid rgba(255,255,255,0.06)", paddingTop: 10 }}>
+            Suggestions are rule-based: Davis problems, deployments, metric patterns, and trend direction.
+          </div>
+        </PopupWindow>,
+        document.body
+      )}
+
+      {/* Handoff panel */}
+      {handoffOpen && createPortal(
+        <PopupWindow style={{ position: "fixed", left: handoffDrag.pos.x, top: handoffDrag.pos.y, zIndex: 9990, background: "#14182e", border: "1px solid rgba(234,179,8,0.4)", borderRadius: 12, color: "#e8eeff", width: 560, maxWidth: "92vw", padding: 20, fontSize: 13 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, cursor: "grab" }} onMouseDown={handoffDrag.onDragStart}>
+            <div>
+              <strong style={{ fontSize: 16 }}>📤 Shift Handoff</strong>
+              <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginTop: 2 }}>Copy to Slack or paste anywhere</div>
+            </div>
+            <PopupCloseButton onClick={() => setHandoffOpen(false)} style={{ background: "none", border: "none", color: "#fff", cursor: "pointer", fontSize: 22 }}>×</PopupCloseButton>
+          </div>
+          <pre style={{ background: "rgba(0,0,0,0.3)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 8, padding: "12px 14px", fontSize: 11, color: "#c9d8f0", lineHeight: 1.65, whiteSpace: "pre-wrap" as const, wordBreak: "break-word" as const, maxHeight: 340, overflowY: "auto" as const, margin: 0, fontFamily: "monospace" }}>
+            {buildHandoffText()}
+          </pre>
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <button onClick={() => { navigator.clipboard.writeText(buildHandoffText()).then(() => { setHandoffCopied(true); setTimeout(() => setHandoffCopied(false), 2500); }); }} style={{ flex: 1, background: handoffCopied ? "rgba(16,185,129,0.2)" : "rgba(234,179,8,0.15)", border: `1px solid ${handoffCopied ? "rgba(16,185,129,0.5)" : "rgba(234,179,8,0.4)"}`, borderRadius: 7, color: handoffCopied ? "#10b981" : "#eab308", fontSize: 12, fontWeight: 700, padding: "8px 0", cursor: "pointer", transition: "all 0.2s" }}>
+              {handoffCopied ? "✓ Copied!" : "📋 Copy for Slack"}
+            </button>
+            <button onClick={() => { const w = window.open("", "_blank"); if (w) { w.document.write(`<pre style="font:13px/1.6 monospace;padding:20px;white-space:pre-wrap">${buildHandoffText().replace(/</g, "&lt;")}</pre>`); w.document.close(); } }} style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 7, color: "rgba(255,255,255,0.5)", fontSize: 12, fontWeight: 600, padding: "8px 14px", cursor: "pointer" }}>
+              Open ↗
+            </button>
+            <button onClick={() => {
+              const text = buildHandoffText();
+              const html = `<h1>Shift Handoff \u2014 ${htmlEsc(personaLabel)}</h1><p class="meta">Generated: ${new Date().toLocaleString()}</p><pre>${htmlEsc(text)}</pre>`;
+              printPanel(`Shift Handoff \u2014 ${personaLabel}`, html);
+            }} style={{ background: "rgba(234,179,8,0.12)", border: "1px solid rgba(234,179,8,0.3)", borderRadius: 7, color: "#eab308", fontSize: 12, fontWeight: 600, padding: "8px 14px", cursor: "pointer" }}>
+              📄 PDF
+            </button>
+          </div>
+        </PopupWindow>,
+        document.body
+      )}
 
       {/* Hotness Assist panel */}
       {assistOpen && (

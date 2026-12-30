@@ -810,13 +810,16 @@ function expandFrontendRateChunks(template: string, from: string, to: string): s
   const end = resolveDqlTimeframeEnd(to, now);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error("Invalid error-rate timeframe.");
   const firstBoundary = Math.floor(start / 60000) * 60000 + 86400000;
-  const count = end <= firstBoundary ? 1 : 1 + Math.ceil((end - firstBoundary) / 86400000);
-  if (count > 4096) return 'data record(iqError="Error rate supports up to 4096 daily chunks. Select a shorter timeframe.")';
+  const rawCount = end <= firstBoundary ? 1 : 1 + Math.ceil((end - firstBoundary) / 86400000);
+  if (rawCount > 4096) return 'data record(iqError="Error rate supports up to 4096 daily chunks. Select a shorter timeframe.")';
+  // DQL has a ~1000 expression limit. Each chunk uses ~33 expressions; keep total ≤ 15 chunks for safety.
+  const chunkDays = rawCount > 20 ? Math.ceil(rawCount / 15) : 1;
+  const count = rawCount > 20 ? 1 + Math.ceil((rawCount - 1) / chunkDays) : rawCount;
   const marker = "| expand samples";
   const split = template.indexOf(marker) + marker.length;
   const source = template.slice(0, split);
   const remainder = template.slice(split);
-  const boundary = (index: number) => `bin(toTimestamp(${from}), 1m) + ${index}d`;
+  const boundary = (index: number) => `bin(toTimestamp(${from}), 1m) + ${index * chunkDays}d`;
   const sources = Array.from({ length: count }, (_, index) => source
     .replace(/\$\{from\}/g, () => index === 0 ? from : boundary(index))
     .replace(/\$\{to\}/g, () => index === count - 1 ? to : boundary(index + 1)));
@@ -1148,16 +1151,34 @@ function historyTimestampMs(value: unknown): number {
 }
 
 export function parseDqlHistory(records: DqlRecord[], startMs: number, endMs: number, bucketMs: number): number[] {
+  const expectedCount = Math.round((endMs - startMs) / bucketMs);
+  // makeTimeseries on fetch returns 0 records when no data exists in the window — treat as all-gap chunk
+  if (records.length === 0) return Array(expectedCount).fill(NaN);
+  if (records.length > 1) throw new Error(`[diag] records=${records.length} (expected 1)`);
   const record = records[0];
-  if (records.length !== 1 || !Array.isArray(record?.value) || !record.timeframe || typeof record.timeframe !== "object"
-    || !("start" in record.timeframe) || !("end" in record.timeframe)
-    || historyTimestampMs(record.timeframe.start) !== startMs || historyTimestampMs(record.timeframe.end) !== endMs
-    || record.value.length !== (endMs - startMs) / bucketMs) {
-    throw new Error("History query must return one complete value array with the requested timeframe and interval.");
+  const valRaw = record?.value;
+  if (!Array.isArray(valRaw)) throw new Error(`[diag] value not array: type=${typeof valRaw}`);
+  const tf = record.timeframe;
+  if (!tf || typeof tf !== "object" || !("start" in tf) || !("end" in tf)) {
+    // timeframe absent (makeTimeseries variant) — accept if count matches
+    if (Math.abs(valRaw.length - expectedCount) > 2)
+      throw new Error(`[diag] no timeframe and count ${valRaw.length} vs expected ${expectedCount}`);
+  } else {
+    const actualStart = historyTimestampMs(tf.start);
+    const actualEnd = historyTimestampMs(tf.end);
+    if (isNaN(actualStart) || isNaN(actualEnd))
+      throw new Error(`[diag] timeframe timestamps invalid: start=${tf.start} end=${tf.end}`);
+    if (Math.abs(actualStart - startMs) > bucketMs * 2)
+      throw new Error(`[diag] start drift ${actualStart - startMs}ms > 2×bucket ${bucketMs}ms`);
+    if (Math.abs(actualEnd - endMs) > bucketMs * 2)
+      throw new Error(`[diag] end drift ${actualEnd - endMs}ms > 2×bucket ${bucketMs}ms`);
+    if (Math.abs(valRaw.length - expectedCount) > 4)
+      throw new Error(`[diag] count ${valRaw.length} vs expected ${expectedCount}`);
   }
-  const values = record.value.map((v: unknown) => typeof v === "number" ? v : NaN);
-  if (values.length < 2 || values.some((v: number) => !Number.isFinite(v) || v < 0))
-    throw new Error("History contains missing, negative, or invalid values; forecasting requires complete non-negative values.");
+  const values = (valRaw as unknown[]).map((v: unknown) => typeof v === "number" ? v : NaN);
+  const finiteValues = values.filter((v: number) => Number.isFinite(v));
+  if (finiteValues.length < 2 || finiteValues.some((v: number) => v < 0))
+    throw new Error(`[diag] only ${finiteValues.length} finite non-negative values out of ${values.length}`);
   return values;
 }
 

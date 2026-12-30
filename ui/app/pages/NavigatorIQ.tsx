@@ -119,6 +119,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
   const [automateOpen, setAutomateOpen] = useState(false);
   const [dtOpen, setDtOpen] = useState(false);
   const [forecastItem, setForecastItem] = useState<AssessmentItem | null>(null);
+  const [globalHotspotPending, setGlobalHotspotPending] = useState(false);
   // ─── Settings: per-user (personas + global) + shared (customPersonas) ──
   const sharedState = useAppState({ key: SHARED_SETTINGS_KEY });
   const userState = useUserAppState({ key: USER_SETTINGS_KEY });
@@ -652,6 +653,22 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
       : !isLoading && result?.generation === probeGeneration ? result.status : { state: "loading" };
   }
 
+  const handleGlobalHotspot = useCallback(() => {
+    // Find worst ready persona by health: red > yellow > green
+    const rank = (s: PersonaHealthStatus) => s.state === "ready" ? (s.health === "red" ? 3 : s.health === "yellow" ? 2 : 1) : 0;
+    let bestId = persona as string;
+    let bestRank = rank(personaHealthMap[persona] ?? { state: "loading" });
+    for (const [id, status] of Object.entries(personaHealthMap)) {
+      if (rank(status) > bestRank) { bestRank = rank(status); bestId = id; }
+    }
+    if (bestId !== persona) {
+      setPersona(bestId as typeof persona);
+      setGlobalHotspotPending(true);
+    } else {
+      setGlobalHotspotPending(true);
+    }
+  }, [persona, personaHealthMap, setPersona]);
+
   const dtIntelligenceEnabled = settings.global?.dtIntelligenceEnabled ?? false;
   const buildDTPrompt = useCallback(() => buildDTPromptNavigatorIQ({
     assessment: assessmentWithSparklines,
@@ -663,10 +680,10 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
   const headerStyle: React.CSSProperties = {
     background: "linear-gradient(135deg,rgba(9,12,22,0.98) 0%,rgba(12,16,28,0.98) 100%)",
     borderBottom: "1px solid rgba(69,137,255,0.2)",
-    padding: "0 24px",
+    padding: "0 16px",
     display: "flex",
     alignItems: "center",
-    gap: 16,
+    gap: 10,
     height: 56,
     flexShrink: 0,
     backdropFilter: "blur(8px)",
@@ -717,43 +734,45 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
       {/* ── Header ── */}
       <div style={headerStyle}>
         {/* Branding */}
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           <span style={{ fontSize: 20 }}>🧭</span>
-          <span style={{ fontSize: 15, fontWeight: 800, color: "#fff", letterSpacing: "0.01em", whiteSpace: "nowrap" }}>NavigatorIQ Launcher</span>
+          <span style={{ fontSize: 14, fontWeight: 800, color: "#fff", letterSpacing: "0.01em", whiteSpace: "nowrap" }}>NavigatorIQ Launcher</span>
         </div>
 
         {/* Persona chip */}
         <PersonaChip persona={activePersonaDef} personas={allPersonas} onSelect={setPersona} personaHealth={personaHealthMap} />
 
+        {/* Global HotSpot */}
+        <button onClick={handleGlobalHotspot} title="Scan all personas and open FTR for the hottest metric" style={{ background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.45)", borderRadius: 7, color: "#f87171", fontSize: 12, fontWeight: 700, padding: "5px 10px", cursor: "pointer", flexShrink: 0, whiteSpace: "nowrap" }}>🌐 HotSpot</button>
+
         {/* Divider */}
         <div style={{ width: 1, height: 24, background: "rgba(255,255,255,0.12)", flexShrink: 0 }} />
 
         {/* Timeframe selector */}
-        <div style={{ minWidth: 280 }}>
+        <div style={{ flexShrink: 0 }}>
           <TimeframeSelector value={selectorValue} onChange={handleTimeframeChange} />
         </div>
-        <div style={{ flex: 1, minWidth: 140 }}>
+        <div style={{ flex: "1 1 120px", minWidth: 0 }}>
           <SegmentSelector variant="compact" />
         </div>
 
         {/* Right controls */}
-        <div style={{ display: "flex", gap: 8, flexShrink: 0, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 6, flexShrink: 0, alignItems: "center", marginLeft: "auto" }}>
           {dtIntelligenceEnabled && (
             <DTIntelligenceButton open={dtOpen} onToggle={() => setDtOpen((v) => !v)} />
           )}
           <button
             onClick={() => setRefreshSeed((s) => s + 1)}
             title="Refresh queries"
-            style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 6, color: "rgba(255,255,255,0.7)", fontSize: 14, padding: "4px 10px", cursor: "pointer" }}
+            style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 6, color: "rgba(255,255,255,0.7)", fontSize: 14, padding: "4px 8px", cursor: "pointer" }}
           >
             ⟳
           </button>
-          <CopyReportButton assessment={assessmentWithSparklines} persona={`${activePersonaDef.label}${appName ? ` — ${appName}` : ""}`} tabLabel={tf.label} />
           <button
             onClick={() => setAutomateOpen(true)}
             disabled={segments.length > 0}
             title={segments.length ? "Automated workflows do not support the selected segment. Clear it to create a workflow." : "Create an automated weekly report workflow for this persona"}
-            style={{ background: "#4589FF", border: "1px solid rgba(69,137,255,0.8)", borderRadius: 6, color: "#fff", fontSize: 12, fontWeight: 700, padding: "5px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, lineHeight: 1 }}
+            style={{ background: "#4589FF", border: "1px solid rgba(69,137,255,0.8)", borderRadius: 6, color: "#fff", fontSize: 12, fontWeight: 700, padding: "5px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: 5, lineHeight: 1 }}
           >
             <AutomateIcon />
             Automate
@@ -761,15 +780,16 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
           <button
             onClick={() => setHelpOpen(true)}
             title="Help"
-            style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6, color: "rgba(255,255,255,0.6)", fontSize: 13, fontWeight: 700, padding: "5px 10px", cursor: "pointer", lineHeight: 1 }}
+            style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 6, color: "rgba(255,255,255,0.6)", fontSize: 13, fontWeight: 700, padding: "5px 8px", cursor: "pointer", lineHeight: 1 }}
           >
             ?
           </button>
           <button
             onClick={() => setSettingsOpen(true)}
-            style={{ background: "rgba(69,137,255,0.1)", border: "1px solid rgba(69,137,255,0.25)", borderRadius: 6, color: "#7ab4ff", fontSize: 12, fontWeight: 600, padding: "5px 12px", cursor: "pointer" }}
+            title="Settings"
+            style={{ background: "rgba(69,137,255,0.1)", border: "1px solid rgba(69,137,255,0.25)", borderRadius: 6, color: "#7ab4ff", fontSize: 14, fontWeight: 600, padding: "5px 9px", cursor: "pointer", lineHeight: 1 }}
           >
-            ⚙ Settings
+            ⚙
           </button>
           <span style={{ fontSize: 11, opacity: 0.4, fontFamily: "monospace" }}>v{APP_VERSION}</span>
         </div>
@@ -811,7 +831,7 @@ function NavigatorIQContent({ segments, selectedPersona, setPersona, timeframe, 
             </div>
           )}
           {(isLoading || dqlErrors.length === 0 || assessment.heatScores.length > 0) && (
-            <AssessmentPanel assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} appName={appName} />
+            <AssessmentPanel key={persona} assessment={assessmentWithSparklines} isLoading={isLoading && !isDeveloperPartial} isPartial={isDeveloperPartial} onForecast={handleForecast} persona={personaBehavior} personaLabel={activePersonaDef.label} heatMetrics={heatMetrics} deploymentBuckets={deploymentBuckets} davisProblemCounts={davisProblemCounts} davisProblems={davisProblems} onUpdateThreshold={handleUpdateThreshold} healthReadings={personaHealthReadings} getHotnessHistory={getHotnessHistory} bucketMs={intervalMilliseconds(effectiveInterval)} from={effectiveFrom} to={effectiveTo} onZoomRange={handleZoomRange} deepDiveRiskZ={settings.global?.deepDiveRiskZ} deepDiveLookback={settings.global?.deepDiveLookbackBuckets} ftrPills={settings.global?.ftrPills} stripPills={settings.global?.stripPills} globalHotspotPending={globalHotspotPending} onGlobalHotspotHandled={() => setGlobalHotspotPending(false)} appName={appName} />
           )}
         </div>
       </div>

@@ -41,6 +41,7 @@ interface Props {
   analysisDays?: number;
   configurableAnalysis?: boolean;
   showAllBucketPatterns?: boolean;
+  initialMode?: "spike" | "patterns";
   onClose: () => void;
 }
 
@@ -82,7 +83,7 @@ function Indicators({ indicators, bucketMs }: { indicators: LeadingIndicator[]; 
   ))}</ul>;
 }
 
-export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays: initialAnalysisDays, configurableAnalysis = false, showAllBucketPatterns = false, onClose }: Props) {
+export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from, to, bucketMs, riskZ, lookback, analysisDays: initialAnalysisDays, configurableAnalysis = false, showAllBucketPatterns = false, initialMode, onClose }: Props) {
   const [chosenDays, setChosenDays] = useState(30);
   const analysisDays = configurableAnalysis ? chosenDays : initialAnalysisDays;
   const execute = useDetailQuery();
@@ -95,8 +96,8 @@ export function DeepDivePanel({ metrics, candidates, target, resolveTarget, from
     if (recordInvestigation && currentPersona) recordInvestigation(investigationKey(currentPersona, from, to, bucketMs, riskZ, lookback, metrics), history);
   }, [recordInvestigation, currentPersona, from, to, bucketMs, riskZ, lookback, metrics]);
   const [selected, setSelected] = useState(0);
-  const [mode, setMode] = useState<"spike" | "patterns">(showAllBucketPatterns && candidates.length === 0 ? "patterns" : "spike");
-  const [patternsRequested, setPatternsRequested] = useState(showAllBucketPatterns && candidates.length === 0);
+  const [mode, setMode] = useState<"spike" | "patterns">(initialMode === "patterns" || (showAllBucketPatterns && candidates.length === 0) ? "patterns" : "spike");
+  const [patternsRequested, setPatternsRequested] = useState(initialMode === "patterns" || (showAllBucketPatterns && candidates.length === 0));
   const [patternsResult, setPatternsResult] = useState<PatternsResult | null>(null);
   const [patternsLoading, setPatternsLoading] = useState(false);
   const [patternsError, setPatternsError] = useState<string | null>(null);

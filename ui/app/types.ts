@@ -115,6 +115,8 @@ export interface FtrPillSettings {
   hidden: FtrPillId[];
 }
 
+export type StripPillId = "hotspot" | "quietNow" | "worstBuckets" | "patterns" | "briefing" | "whatNow" | "handoff" | "deepDive" | "hotnessAssist" | "heatmap" | "forecast";
+
 export interface GlobalSettings {
   defaultPersona: PersonaId;
   refreshIntervalMs: number;
@@ -124,6 +126,7 @@ export interface GlobalSettings {
   deepDiveLookbackBuckets?: number;
   deepDiveAnalysisDepth?: "30d" | "14d" | "7d";
   ftrPills?: FtrPillSettings;
+  stripPills?: { hidden: StripPillId[] };
 }
 
 export interface SavedSettings {

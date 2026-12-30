@@ -52,7 +52,7 @@ export function compareSimulationPeriods(traffic: (number | null)[], values: (nu
   return { earlier: period(0, split), recent: period(split, traffic.length) };
 }
 
-export function simulateTraffic(traffic: (number | null)[], values: (number | null)[], increase: number, rate: boolean, maximum?: number): SimulationResult {
+export function simulateTraffic(traffic: (number | null)[], values: (number | null)[], increase: number, rate: boolean, maximum?: number, options?: { force?: boolean }): SimulationResult {
   if (traffic.length !== values.length || !Number.isFinite(increase) || increase < -100)
     throw new Error("Simulation inputs must have matching intervals and a valid traffic change.");
   const points = pairedPoints(traffic, values, maximum);
@@ -75,7 +75,7 @@ export function simulateTraffic(traffic: (number | null)[], values: (number | nu
     } else result.reason = reason;
     return result;
   };
-  if (points.length < 24 || result.coverage < 0.5)
+  if (points.length < 24 || (!options?.force && result.coverage < 0.5))
     return unavailable(`Insufficient aligned history: ${points.length} of ${traffic.length} hours have both values. At least ${Math.max(24, Math.ceil(traffic.length * 0.5))} paired hours (24 minimum and 50% coverage) are required. Check telemetry and retention, or select a row with more complete history.`);
   if (baselineTraffic <= 0) return unavailable("Traffic must be greater than zero.");
   const full = fit(points);

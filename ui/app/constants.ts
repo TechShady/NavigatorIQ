@@ -1,4 +1,4 @@
-import type { PersonaDef, PersonaId, AppLink, ThresholdConfig, HeatMetricConfig, DimensionConfig, SavedSettings, FtrPillId, FtrPillSettings } from "./types";
+import type { PersonaDef, PersonaId, AppLink, ThresholdConfig, HeatMetricConfig, DimensionConfig, SavedSettings, FtrPillId, FtrPillSettings, StripPillId } from "./types";
 import appConfig from "../../app.config.json" with { type: "json" };
 
 export const APP_VERSION = appConfig.app.version;
@@ -16,6 +16,28 @@ export const FTR_PILLS: { id: FtrPillId; label: string }[] = [
   { id: "anomaly", label: "Anomaly" }, { id: "simulate", label: "Simulate" },
   { id: "skills", label: "Skills" },
 ];
+
+export const FTR_PILL_SECTIONS: { label: string; ids: FtrPillId[] }[] = [
+  { label: "Triage",      ids: ["anomaly", "diagnose", "impact"] },
+  { label: "Investigate", ids: ["deepDive", "heatmap", "baseline", "dimension"] },
+  { label: "Predict",     ids: ["forecast", "simulate"] },
+  { label: "Act",         ids: ["open", "skills"] },
+];
+
+export const STRIP_PILLS: { id: StripPillId; label: string }[] = [
+  { id: "hotspot", label: "🔥 Hotspot" }, { id: "quietNow", label: "🌙 Quiet Now" },
+  { id: "worstBuckets", label: "📊 Worst Buckets" }, { id: "patterns", label: "🗂 Patterns" },
+  { id: "briefing", label: "📋 Briefing" }, { id: "whatNow", label: "🧭 What Now?" },
+  { id: "handoff", label: "📤 Handoff" }, { id: "deepDive", label: "🔬 Deep Dive" },
+  { id: "hotnessAssist", label: "🔥 Hotness Assist" }, { id: "heatmap", label: "📅 Heatmap" },
+  { id: "forecast", label: "📈 Forecast" },
+];
+
+export function resolveStripPills(settings?: { hidden?: unknown[] }): { hidden: StripPillId[] } {
+  const ids = STRIP_PILLS.map(p => p.id);
+  const isId = (v: unknown): v is StripPillId => typeof v === "string" && (ids as string[]).includes(v);
+  return { hidden: [...new Set((settings?.hidden ?? []).filter(isId))] };
+}
 
 export function resolveFtrPills(settings?: FtrPillSettings): FtrPillSettings {
   const ids = FTR_PILLS.map(pill => pill.id);
