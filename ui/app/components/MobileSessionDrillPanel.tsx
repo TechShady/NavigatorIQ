@@ -226,6 +226,13 @@ function DetailedHistory({ type, context, personaLabel, days }: { type: MobileSe
   if (error) return <div role="alert">{error}{scanLimitHit && <button type="button" onClick={() => { setError(null); setScanLimitHit(false); setNoScanLimit(true); }} style={{ display: "block", marginTop: 6, padding: "3px 10px", fontSize: 11, background: "rgba(255,167,38,0.12)", border: "1px solid rgba(255,167,38,0.4)", borderRadius: 4, color: "#FFA726", cursor: "pointer", fontFamily: "inherit" }}>Retry without scan limit (may increase costs)</button>}</div>;
   if (!history) return <LoadingSpinner message="Loading hourly history…" size="sm" padding={16} />;
   const { values, startMs, endMs, bucketMs } = history;
+  if (values.length === 0) {
+    return <>
+      <p>{context.metric.label} · hourly history through {new Date(endMs).toLocaleString()}.</p>
+      <Finding title="No historical data">No hourly data was returned for this analysis window. Try reducing the Analysis days above to check if this entity has recently started reporting this metric.</Finding>
+    </>;
+  }
+  const isAllZero = Math.max(...values) === 0;
   const stats = summarizeDrillHistory(values);
   const fmt = makeDqlMetricFmt(context.metric);
   const maximum = Math.max(1, stats.upper, values[stats.peak]);
@@ -251,7 +258,9 @@ function DetailedHistory({ type, context, personaLabel, days }: { type: MobileSe
       <line x1="4" x2="596" y1={y(stats.mean)} y2={y(stats.mean)} stroke="#a78bfa" strokeDasharray="5 3" />
       <polyline fill="none" stroke="#7ab4ff" strokeWidth="2" points={values.map((value, i) => `${x(i)},${y(value)}`).join(" ")} />
       <circle cx={x(values.length - 1)} cy={y(stats.latest)} r="3" fill={stats.flagged ? "#F87171" : "#7ab4ff"} />
+      {isAllZero && <text x="300" y="46" textAnchor="middle" fill="rgba(255,255,255,0.38)" fontSize="11">All prior recorded values are 0</text>}
     </svg>
+    {isAllZero && <Finding title="No historical variation">All prior recorded values are 0 — this metric may be newly active for this entity. The current value is a first-ever observation; anomaly comparison is not meaningful.</Finding>}
     <Finding title={type === "anomaly" ? "Anomaly check" : "Latest complete hour"}>
       {latestStart}: <strong>{fmt(stats.latest)}</strong>, {direction} the historical mean of {fmt(stats.mean)}.
       {type === "anomaly" && <div>{stats.score === null ? "Anomaly score unavailable: the baseline has no variation."

@@ -532,6 +532,7 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     frontendSessionErrorRateMetric("mobile"),
     mobileHeatMetric("Crashes", "countIf(error.has_crash == true, default:0)", "countIf(error.has_crash == true)"),
     mobileHeatMetric("Crash Rate", "avg(sessionRate, default:0)", "avg(sessionRate)", "coalesce(error.has_crash, false)"),
+    { ...mobileHeatMetric("Cold Start", "avg(app_start.cold.duration, default:0)", "avg(app_start.cold.duration)"), aggregation: "avg" as const, displayUnit: "ms", warningThreshold: 2000, criticalThreshold: 5000 },
   ],
   network: [
     { label: "Bytes Sent", metricKey: "dt.process.network.bytes_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.bytes_tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.bytes_tx"), ...networkDetails("dt.process.network.bytes_tx"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },
