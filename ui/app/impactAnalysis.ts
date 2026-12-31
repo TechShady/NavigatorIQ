@@ -54,6 +54,13 @@ export interface ServiceTrafficEvidence {
   failures: number;
 }
 
+export interface ServiceLatencyEvidence {
+  serviceId: string;
+  serviceName: string;
+  avgMs: number;
+  p95Ms: number;
+}
+
 export interface ServiceTrafficSeries {
   serviceId: string;
   requests: (number | null)[];
@@ -252,6 +259,26 @@ export function parseServiceCalls(records: Record<string, unknown>[]): ServiceCa
       || failures > knownFailures || knownFailures > calls)
       throw new Error("Service call query returned incomplete or invalid evidence.");
     return { callerId: record.callerId, callerName: record.callerName, calleeId: record.calleeId, calleeName: record.calleeName, calls, callerRequests, observedRequests, failures, knownFailures };
+  });
+}
+
+export function buildServiceLatencyQuery(serviceIds: string[], from: string, to: string): string {
+  const ids = entityIds(serviceIds);
+  return `fetch spans, from:${from}, to:${to}
+| filter span.kind == "server" and isNotNull(duration) and in(dt.smartscape.service, ${ids})
+| summarize avgMs=avg(toDouble(duration)/1000000.0), p95Ms=percentile(toDouble(duration)/1000000.0, 95), spanCount=count(), by:{serviceId=toString(dt.smartscape.service), serviceName=coalesce(getNodeName(dt.smartscape.service), toString(dt.smartscape.service))}
+| sort p95Ms desc
+| limit 51`;
+}
+
+export function parseServiceLatency(records: Record<string, unknown>[]): ServiceLatencyEvidence[] {
+  return records.flatMap(record => {
+    const avgMs = finite(record.avgMs);
+    const p95Ms = finite(record.p95Ms);
+    if (typeof record.serviceId !== "string" || !CLASSIC_ENTITY_ID.test(record.serviceId)
+      || typeof record.serviceName !== "string" || avgMs === undefined || p95Ms === undefined)
+      return [];
+    return [{ serviceId: record.serviceId, serviceName: record.serviceName, avgMs, p95Ms }];
   });
 }
 

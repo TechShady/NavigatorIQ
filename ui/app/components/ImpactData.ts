@@ -5,6 +5,7 @@ import type { RelatedEntity } from "../deepDiveContext";
 import {
   buildEntitySessionImpactQuery,
   buildHostProcessCpuQuery,
+  buildServiceLatencyQuery,
   buildServiceLatencyTimelineQuery,
   buildServiceCallQuery,
   buildServiceTrafficTimelineQuery,
@@ -13,12 +14,13 @@ import {
   parseHostProcessCpu,
   parseImpactCohorts,
   parseServiceCalls,
+  parseServiceLatency,
   parseServiceLatencySeries,
   parseServiceTraffic,
   parseServiceTrafficSeries,
   relatedServiceIds,
 } from "../impactAnalysis";
-import type { ImpactCohorts, ProcessCpuEvidence, ServiceCallEvidence, ServiceLatencySeries, ServiceTrafficEvidence, ServiceTrafficSeries, SessionImpactEvidence } from "../impactAnalysis";
+import type { ImpactCohorts, ProcessCpuEvidence, ServiceCallEvidence, ServiceLatencyEvidence, ServiceLatencySeries, ServiceTrafficEvidence, ServiceTrafficSeries, SessionImpactEvidence } from "../impactAnalysis";
 import { executeDetailQuery } from "./DqlDrillData";
 import type { DetailQuery } from "./DqlDrillData";
 import { databaseRowFilter, isBuiltInRowQuery } from "../constants";
@@ -81,6 +83,7 @@ export interface ImpactData {
   topology: ImpactEvidence<ImpactTopology>;
   processes: ImpactEvidence<ProcessCpuEvidence[]>;
   serviceTraffic: ImpactEvidence<ServiceTrafficEvidence[]>;
+  serviceLatency: ImpactEvidence<ServiceLatencyEvidence[]>;
   serviceCalls: ImpactEvidence<ServiceCallEvidence[]>;
   sessions: ImpactEvidence<SessionImpactEvidence>;
   mobile: ImpactEvidence<MobileImpact>;
@@ -407,6 +410,9 @@ export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IM
   const serviceTrafficPromise: Promise<ImpactEvidence<ServiceTrafficEvidence[]>> = serviceIds.length
     ? loadEvidence(async () => parseServiceTraffic(await execute(buildServiceTrafficQuery(serviceIds, target.from, target.to), true)))
     : Promise.resolve(unavailable<ServiceTrafficEvidence[]>(serviceUnavailableReason));
+  const serviceLatencyPromise: Promise<ImpactEvidence<ServiceLatencyEvidence[]>> = serviceIds.length
+    ? loadEvidence(async () => parseServiceLatency(await execute(buildServiceLatencyQuery(serviceIds, target.from, target.to), true)))
+    : Promise.resolve(unavailable<ServiceLatencyEvidence[]>(serviceUnavailableReason));
   const serviceCallsPromise: Promise<ImpactEvidence<ServiceCallEvidence[]>> = serviceIds.length
     ? loadEvidence(() => fetchServiceCalls(serviceIds, target.from, target.to, execute))
     : Promise.resolve(unavailable<ServiceCallEvidence[]>(hostEntity ? "Trace-linked service calls require a Smartscape-linked service for this host." : "Trace-linked service calls are available only for a verified service entity."));
@@ -425,16 +431,17 @@ export async function fetchImpactData(target: ImpactTarget, maxHops = DEFAULT_IM
     })
     : Promise.resolve(unavailable<SessionImpactEvidence>("Affected sessions require verified service/host identity and trace-linked RUM requests."));
 
-  const [cohorts, mobile, serviceTraffic, serviceCalls, processes, sessions] = await Promise.all([
+  const [cohorts, mobile, serviceTraffic, serviceLatency, serviceCalls, processes, sessions] = await Promise.all([
     cohortsPromise,
     mobilePromise,
     serviceTrafficPromise,
+    serviceLatencyPromise,
     serviceCallsPromise,
     processesPromise,
     sessionsPromise,
   ]);
 
-  return { entityId, mobileIdentity, frontendIdentity, databaseServices, topology, processes, serviceTraffic, serviceCalls, sessions, mobile, cohorts };
+  return { entityId, mobileIdentity, frontendIdentity, databaseServices, topology, processes, serviceTraffic, serviceLatency, serviceCalls, sessions, mobile, cohorts };
 }
 
 export function getImpactAovMetric(target: ImpactTarget): HeatMetricConfig | undefined {

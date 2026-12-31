@@ -1,5 +1,5 @@
 import type { RelatedEntity } from "./deepDiveContext";
-import type { ServiceCallEvidence, ServiceTrafficEvidence } from "./impactAnalysis";
+import type { ServiceCallEvidence, ServiceLatencyEvidence, ServiceTrafficEvidence } from "./impactAnalysis";
 
 export interface ImpactGraphNode {
   id: string;
@@ -9,6 +9,8 @@ export interface ImpactGraphNode {
   y: number;
   callCoverage?: number;
   failureRate?: number;
+  avgResponseTimeMs?: number;
+  p95ResponseTimeMs?: number;
 }
 
 export interface ImpactGraphModel {
@@ -60,7 +62,7 @@ export function buildImpactGraphModel(
   edges: (RelatedEntity & { depth: number })[],
   rootId: string,
   rootName: string,
-  signals: { serviceCalls?: ServiceCallEvidence[]; serviceTraffic?: ServiceTrafficEvidence[] } = {},
+  signals: { serviceCalls?: ServiceCallEvidence[]; serviceTraffic?: ServiceTrafficEvidence[]; serviceLatency?: ServiceLatencyEvidence[] } = {},
 ): ImpactGraphModel {
   if (!rootId) throw new Error("A verified entity ID is required to build the blast-radius chart.");
   const nodes = new Map<string, { id: string; name: string; depth: number }>();
@@ -167,6 +169,7 @@ export function buildImpactGraphModel(
   for (const service of signals.serviceTraffic ?? []) {
     if (service.requests > 0) failuresByService.set(service.serviceId, service.failures / service.requests);
   }
+  const latencyById = new Map((signals.serviceLatency ?? []).map(s => [s.serviceId, s]));
   const positioned: ImpactGraphNode[] = [{
     ...nodes.get(rootId)!,
     x: CHART_WIDTH / 2,
@@ -186,6 +189,7 @@ export function buildImpactGraphModel(
         y: CHART_HEIGHT / 2 + Math.sin(angle) * radius,
         ...(depth === 1 && callsByCallee.has(node.id) ? { callCoverage: callsByCallee.get(node.id) } : {}),
         ...(failuresByService.has(node.id) ? { failureRate: failuresByService.get(node.id) } : {}),
+        ...(latencyById.has(node.id) ? { avgResponseTimeMs: latencyById.get(node.id)!.avgMs, p95ResponseTimeMs: latencyById.get(node.id)!.p95Ms } : {}),
       });
     });
   }

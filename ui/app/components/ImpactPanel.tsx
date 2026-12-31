@@ -10,7 +10,7 @@ import { buildImpactGraphModel } from "../impactGraph";
 import type { ImpactGraphModel } from "../impactGraph";
 import { DEFAULT_IMPACT_HOPS, MAX_IMPACT_HOPS } from "./ImpactData";
 import { priorityForMetric } from "../impactAnalysis";
-import type { ServiceCallEvidence, ServiceTrafficEvidence } from "../impactAnalysis";
+import type { ServiceCallEvidence, ServiceLatencyEvidence, ServiceTrafficEvidence } from "../impactAnalysis";
 import { PopupCloseButton, PopupWindow } from "./PopupWindow";
 import { ImpactHopAnalysis } from "./ImpactHopAnalysis";
 import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
@@ -22,7 +22,7 @@ const SCAN_LIMIT_RE = /\b(?:execution|query) was stopped after\b.{0,200}\bscanne
 function isScanLimitReason(reason: string): boolean { return SCAN_LIMIT_RE.test(reason); }
 function hasScanLimitInData(data: ImpactData): boolean {
   const fields: { status: string; reason?: string }[] = [
-    data.topology, data.processes, data.serviceTraffic, data.serviceCalls, data.sessions, data.mobile, data.cohorts,
+    data.topology, data.processes, data.serviceTraffic, data.serviceLatency, data.serviceCalls, data.sessions, data.mobile, data.cohorts,
     ...(data.databaseServices ? [data.databaseServices] : []),
   ];
   return fields.some(f => f.status === "error" && isScanLimitReason(f.reason ?? ""));
@@ -108,9 +108,29 @@ function percentText(value: number): string {
   return `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
 }
 
-function BlastRadiusChart({ graph, entityName }: {
+function formatResponseTime(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.round(ms)}ms`;
+}
+
+function responseTimeColor(p95Ms: number): string {
+  if (p95Ms > 2000) return "#F87171";
+  if (p95Ms > 500) return "#FB923C";
+  if (p95Ms > 100) return "#FBBF24";
+  return "#34D399";
+}
+
+function isPerformanceMetric(metric: { label?: string; metricKey?: string }): boolean {
+  const label = (metric.label ?? "").toLowerCase();
+  const key = (metric.metricKey ?? "").toLowerCase();
+  return /time|latency|duration|p50|p75|p90|p95|p99|slow|response/.test(label)
+    || /response_time|duration|latency/.test(key);
+}
+
+function BlastRadiusChart({ graph, entityName, blastMode }: {
   graph: ImpactGraphModel;
   entityName: string;
+  blastMode: "failures" | "performance";
 }) {
   const nodeById = new Map(graph.nodes.map(node => [node.id, node]));
   return <div style={{ margin: "9px 0 7px", padding: "8px 8px 4px", border: "1px solid rgba(255,255,255,0.08)", borderRadius: 6, background: "rgba(0,0,0,0.12)" }}>
@@ -118,7 +138,7 @@ function BlastRadiusChart({ graph, entityName }: {
       {[["#A78BFA", "Selected entity"], [hopColors[0], "Hop rings show depth"]].map(([color, label]) => (
         <span key={label} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: color }} />{label}</span>
       ))}
-      <span>Labels show traced request coverage and measured service failure rate where available.</span>
+      <span>{blastMode === "failures" ? "Labels show traced request coverage and measured service failure rate where available." : "Labels show traced request coverage and measured p95 response time where available."}</span>
     </div>
     <svg viewBox="0 0 800 450" role="img" aria-label={`Smartscape blast radius centered on ${entityName}; ${graph.shownRelatedNodes} representative entities and ${graph.shownRelatedEdges} relationships displayed from ${graph.totalRelatedNodes} entities and ${graph.totalRelatedEdges} relationships`} style={{ display: "block", width: "100%", height: "auto" }}>
       <defs>
@@ -144,12 +164,15 @@ function BlastRadiusChart({ graph, entityName }: {
         const fill = root ? "#8B5CF6" : colorForHop(node.depth);
         const radius = root ? 22 : 15;
         return <g key={node.id}>
-          <title>{`${root ? "Selected entity" : `${node.depth} hop`}: ${node.name} (${node.id})${node.callCoverage === undefined ? "" : `; included in ${percentText(node.callCoverage)} of focus requests`}${node.failureRate === undefined ? "" : `; ${percentText(node.failureRate)} measured request failures`}`}</title>
+          <title>{`${root ? "Selected entity" : `${node.depth} hop`}: ${node.name} (${node.id})${node.callCoverage === undefined ? "" : `; included in ${percentText(node.callCoverage)} of focus requests`}${blastMode === "failures" ? (node.failureRate === undefined ? "" : `; ${percentText(node.failureRate)} measured request failures`) : (node.p95ResponseTimeMs === undefined ? "" : `; ${formatResponseTime(node.p95ResponseTimeMs)} p95 response time`)}`}</title>
           <circle cx={node.x} cy={node.y} r={radius} fill={`${fill}30`} stroke={fill} strokeWidth={2} />
           <circle cx={node.x} cy={node.y} r={root ? 5 : 3.5} fill={fill} />
           <text x={node.x} y={node.y + radius + 14} textAnchor="middle" fill="rgba(235,240,250,0.82)" fontSize={10}>{shortNodeName(node.name)}</text>
           {node.callCoverage !== undefined && <text x={node.x} y={node.y + radius + 26} textAnchor="middle" fill="#FBBF24" fontSize={9} fontWeight={700}>{percentText(node.callCoverage)} coverage</text>}
-          {node.failureRate !== undefined && <text x={node.x} y={node.y + radius + (node.callCoverage === undefined ? 26 : 38)} textAnchor="middle" fill="#F87171" fontSize={9}>{percentText(node.failureRate)} failed</text>}
+          {blastMode === "failures"
+            ? node.failureRate !== undefined && <text x={node.x} y={node.y + radius + (node.callCoverage === undefined ? 26 : 38)} textAnchor="middle" fill="#F87171" fontSize={9}>{percentText(node.failureRate)} failed</text>
+            : node.p95ResponseTimeMs !== undefined && <text x={node.x} y={node.y + radius + (node.callCoverage === undefined ? 26 : 38)} textAnchor="middle" fill={responseTimeColor(node.p95ResponseTimeMs)} fontSize={9}>{formatResponseTime(node.p95ResponseTimeMs)} p95</text>
+          }
         </g>;
       })}
     </svg>
@@ -161,11 +184,13 @@ function BlastRadiusChart({ graph, entityName }: {
   </div>;
 }
 
-function HopImpactCard({ rootId, topology, serviceCalls, serviceTraffic }: {
+function HopImpactCard({ rootId, topology, serviceCalls, serviceTraffic, serviceLatency, blastMode }: {
   rootId: string;
   topology: ImpactTopology;
   serviceCalls: ServiceCallEvidence[];
   serviceTraffic: ServiceTrafficEvidence[];
+  serviceLatency: ServiceLatencyEvidence[];
+  blastMode: "failures" | "performance";
 }) {
   const depthById = new Map<string, number>([[rootId, 0]]);
   for (const edge of topology.edges) {
@@ -203,14 +228,30 @@ function HopImpactCard({ rootId, topology, serviceCalls, serviceTraffic }: {
         color: "#F87171",
       };
     });
+  const latencyItems: ComparisonBarItem[] = [...serviceLatency]
+    .sort((a, b) => b.p95Ms - a.p95Ms)
+    .slice(0, 12)
+    .map(service => ({
+      label: service.serviceName,
+      amount: service.p95Ms,
+      valueText: formatResponseTime(service.p95Ms),
+      detail: `avg: ${formatResponseTime(service.avgMs)}`,
+      color: responseTimeColor(service.p95Ms),
+    }));
+  const latencyScaleMax = Math.max(100, ...latencyItems.map(item => item.amount ?? 0)) * 1.1;
   return <Card title="Hop impact analysis">
     <div>Request coverage shows how often a caller's traced requests included a downstream service. Failure rates are measured separately from service request metrics; trace sampling and telemetry coverage can affect both, and neither proves causation.</div>
     {callItems.length > 0
       ? <ComparisonBarChart title="Observed downstream request coverage" ariaLabel={`Downstream request coverage for ${callRows.length} traced service-call relationships.`} items={callItems} scaleMax={1} scaleLabel="Fixed scale: 0–100% of each caller's distinct traced requests." />
       : <div style={{ marginTop: 8 }}>No trace-observed service-call coverage was returned for these hops.</div>}
-    {trafficItems.length > 0
-      ? <ComparisonBarChart title="Service request failure rate" ariaLabel={`Measured request failure rates for ${serviceTraffic.length} related services.`} items={trafficItems} scaleMax={1} scaleLabel="Fixed scale: 0–100% of measured service requests." />
-      : <div style={{ marginTop: 8 }}>No service request failure metrics were returned for these hops.</div>}
+    {blastMode === "failures"
+      ? trafficItems.length > 0
+        ? <ComparisonBarChart title="Service request failure rate" ariaLabel={`Measured request failure rates for ${serviceTraffic.length} related services.`} items={trafficItems} scaleMax={1} scaleLabel="Fixed scale: 0–100% of measured service requests." />
+        : <div style={{ marginTop: 8 }}>No service request failure metrics were returned for these hops.</div>
+      : latencyItems.length > 0
+        ? <ComparisonBarChart title="Service p95 response time" ariaLabel={`Measured p95 response times for ${serviceLatency.length} related services.`} items={latencyItems} scaleMax={latencyScaleMax} scaleLabel="Scale is relative to the highest p95 response time shown." />
+        : <div style={{ marginTop: 8 }}>No span-based latency evidence was returned for these hops.</div>
+    }
     {callRows.length > 12 && <div style={{ color: "rgba(255,255,255,0.55)", fontSize: 10 }}>Showing the 12 highest request-coverage call paths here; full trace-call details remain below.</div>}
   </Card>;
 }
@@ -255,6 +296,7 @@ function CohortCard({ target, data, aovMetric }: { target: ImpactTarget; data: I
 
 export function ImpactPanel({ context: selectedContext, onClose }: { context: ImpactTarget; onClose: () => void }) {
   const [days, setDays] = useState(30);
+  const [blastMode, setBlastMode] = useState<"failures" | "performance">(() => isPerformanceMetric(selectedContext.metric) ? "performance" : "failures");
   const context = useMemo(() => ({ ...selectedContext, ...analysisWindow(selectedContext.to, days) }), [selectedContext, days]);
   const execute = useDetailQuery();
   const [noScanLimit, setNoScanLimit] = useState(false);
@@ -303,6 +345,7 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
     return buildImpactGraphModel(data.topology.data.edges, rootId, rootName, {
       serviceCalls: data.serviceCalls.status === "available" ? data.serviceCalls.data : [],
       serviceTraffic: data.serviceTraffic.status === "available" ? data.serviceTraffic.data : [],
+      serviceLatency: data.serviceLatency.status === "available" ? data.serviceLatency.data : [],
     });
   }, [context.entityId, data, rootName]);
   const exportPdf = () => {
@@ -356,7 +399,14 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
             <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 11 }}>{context.metric.label} · {context.from.replace(/^"|"$/g, "")} to {context.to.replace(/^"|"$/g, "")}</div>
             <AnalysisWindowControl days={days} onChange={setDays} />
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
+            <div data-impact-control style={{ display: "flex", gap: 0, border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, overflow: "hidden" }}>
+              {(["failures", "performance"] as const).map(mode => (
+                <button key={mode} type="button" onClick={() => setBlastMode(mode)} title={mode === "failures" ? "Show failure rates on blast radius" : "Show response time on blast radius"} style={{ padding: "4px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer", border: "none", background: blastMode === mode ? "rgba(69,137,255,0.3)" : "transparent", color: blastMode === mode ? "#7ab4ff" : "rgba(255,255,255,0.45)" }}>
+                  {mode === "failures" ? "Failures" : "Response Time"}
+                </button>
+              ))}
+            </div>
             <button type="button" onClick={exportPdf} disabled={loading} aria-label="Export Impact as PDF" title="Open a printable Impact report" style={{ background: "rgba(69,137,255,0.15)", border: "1px solid rgba(69,137,255,0.3)", borderRadius: 6, color: "#7ab4ff", padding: "4px 10px", cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.5 : 1, fontSize: 12, fontWeight: 600 }}>📄 PDF</button>
             <PopupCloseButton onClick={onClose} style={{ background: "rgba(128,128,128,0.2)", border: "1px solid rgba(128,128,128,0.3)", borderRadius: 6, color: "#fff", padding: "4px 10px", cursor: "pointer", fontSize: 13 }}>✕</PopupCloseButton>
           </div>
@@ -421,7 +471,7 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
                 <strong>Incomplete frontend attribution:</strong> {countText(data.frontendIdentity.missing)} of {countText(data.frontendIdentity.events)} web events in the analysis window have no frontend ID. Topology and hop analysis cover the one identified frontend only; these unattributed events may belong to a different frontend.
               </div>}
               {evidence(data.topology, topology => topology.edges.length
-                ? <><div>{topology.edges.length} relationships analyzed across up to {topology.edges.reduce((maxDepth, edge) => Math.max(maxDepth, edge.depth), 0)} hops. Calls between entities, runtime placement, and selected workload containment are included; other device/storage-only links are excluded. Arrows show relationship direction, including upstream and downstream calls; connections may include mixed-direction paths. Relationships establish topology, not causation.</div>{graph ? <BlastRadiusChart graph={graph} entityName={rootName} /> : <div role="alert">Blast-radius chart unavailable without a verified entity ID.</div>}<ul style={{ margin: "6px 0", paddingLeft: 20 }}>{(graph?.edges ?? []).map((edge, index) => <li key={`${edge.source}:${edge.target}:${edge.relationship}:${index}`}>Hop {edge.depth}: {edge.source === (data.entityId ?? context.entityId) ? rootName : edge.neighbor === edge.source ? edge.name : edge.source} → {edge.relationship} → {edge.target === (data.entityId ?? context.entityId) ? rootName : edge.neighbor === edge.target ? edge.name : edge.target} ({edge.target})</li>)}</ul>{graph && graph.shownRelatedNodes < graph.totalRelatedNodes && <div style={{ color: "rgba(255,255,255,0.52)", fontSize: 10 }}>The diagram/list omits {graph.totalRelatedNodes - graph.shownRelatedNodes} lower-priority entities and their unselected relationships.</div>}{topology.edgeBudgetReached && <div role="status" style={{ color: "#FBBF24", fontSize: 11 }}>Analysis reached the {topology.maxEdges}-relationship budget; additional eligible edges may remain unexplored. Narrow the selected entity scope to analyze its highest-signal dependencies.</div>}{topology.unexpandedFrontier && <div style={{ marginTop: 7 }}><span style={{ color: "rgba(255,255,255,0.58)", fontSize: 11 }}>Traversal stopped at {topology.maxHops} hops; frontier entities were not expanded.</span>{" "}<button onClick={() => setMaxHops(maxHops === DEFAULT_IMPACT_HOPS ? MAX_IMPACT_HOPS : DEFAULT_IMPACT_HOPS)} disabled={topology.edgeBudgetReached} style={{ background: "rgba(139,92,246,0.12)", border: "1px solid rgba(139,92,246,0.32)", borderRadius: 5, color: topology.edgeBudgetReached ? "rgba(255,255,255,0.35)" : "#C4B5FD", fontSize: 10, padding: "3px 7px", cursor: topology.edgeBudgetReached ? "not-allowed" : "pointer" }}>{maxHops === DEFAULT_IMPACT_HOPS ? `Explore deeper (up to ${MAX_IMPACT_HOPS} hops)` : `Return to ${DEFAULT_IMPACT_HOPS}-hop view`}</button></div>}</>
+                ? <><div>{topology.edges.length} relationships analyzed across up to {topology.edges.reduce((maxDepth, edge) => Math.max(maxDepth, edge.depth), 0)} hops. Calls between entities, runtime placement, and selected workload containment are included; other device/storage-only links are excluded. Arrows show relationship direction, including upstream and downstream calls; connections may include mixed-direction paths. Relationships establish topology, not causation.</div>{graph ? <BlastRadiusChart graph={graph} entityName={rootName} blastMode={blastMode} /> : <div role="alert">Blast-radius chart unavailable without a verified entity ID.</div>}<ul style={{ margin: "6px 0", paddingLeft: 20 }}>{(graph?.edges ?? []).map((edge, index) => <li key={`${edge.source}:${edge.target}:${edge.relationship}:${index}`}>Hop {edge.depth}: {edge.source === (data.entityId ?? context.entityId) ? rootName : edge.neighbor === edge.source ? edge.name : edge.source} → {edge.relationship} → {edge.target === (data.entityId ?? context.entityId) ? rootName : edge.neighbor === edge.target ? edge.name : edge.target} ({edge.target})</li>)}</ul>{graph && graph.shownRelatedNodes < graph.totalRelatedNodes && <div style={{ color: "rgba(255,255,255,0.52)", fontSize: 10 }}>The diagram/list omits {graph.totalRelatedNodes - graph.shownRelatedNodes} lower-priority entities and their unselected relationships.</div>}{topology.edgeBudgetReached && <div role="status" style={{ color: "#FBBF24", fontSize: 11 }}>Analysis reached the {topology.maxEdges}-relationship budget; additional eligible edges may remain unexplored. Narrow the selected entity scope to analyze its highest-signal dependencies.</div>}{topology.unexpandedFrontier && <div style={{ marginTop: 7 }}><span style={{ color: "rgba(255,255,255,0.58)", fontSize: 11 }}>Traversal stopped at {topology.maxHops} hops; frontier entities were not expanded.</span>{" "}<button onClick={() => setMaxHops(maxHops === DEFAULT_IMPACT_HOPS ? MAX_IMPACT_HOPS : DEFAULT_IMPACT_HOPS)} disabled={topology.edgeBudgetReached} style={{ background: "rgba(139,92,246,0.12)", border: "1px solid rgba(139,92,246,0.32)", borderRadius: 5, color: topology.edgeBudgetReached ? "rgba(255,255,255,0.35)" : "#C4B5FD", fontSize: 10, padding: "3px 7px", cursor: topology.edgeBudgetReached ? "not-allowed" : "pointer" }}>{maxHops === DEFAULT_IMPACT_HOPS ? `Explore deeper (up to ${MAX_IMPACT_HOPS} hops)` : `Return to ${DEFAULT_IMPACT_HOPS}-hop view`}</button></div>}</>
                 : <div>No Smartscape relationships were returned for this entity and timeframe.</div>, "Smartscape evidence unavailable.")}
             </Card>}
 
@@ -432,6 +482,8 @@ export function ImpactPanel({ context: selectedContext, onClose }: { context: Im
                   topology={data.topology.data}
                   serviceCalls={data.serviceCalls.status === "available" ? data.serviceCalls.data : []}
                   serviceTraffic={data.serviceTraffic.status === "available" ? data.serviceTraffic.data : []}
+                  serviceLatency={data.serviceLatency.status === "available" ? data.serviceLatency.data : []}
+                  blastMode={blastMode}
                 />
                 <button data-impact-control aria-expanded={showHopAnalysis} aria-controls="impact-hop-analysis"
                   onClick={() => setShowHopAnalysis(open => !open)}
