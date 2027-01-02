@@ -69,8 +69,15 @@ export function scopeDigitalMetrics(metrics: HeatMetricConfig[], appName: string
   return { metrics: scoped, unavailable };
 }
 
+export function isMobileTimeseriesMetricQuery(query: string | undefined): boolean {
+  if (!query) return false;
+  return /^\s*timeseries\s+value\s*=\s*\w+\(dt\.frontend\.mobile\./i.test(query.trim())
+    && !/\|\s*(?:append|join|lookup)\b/i.test(query);
+}
+
 function supportsMobileFilter(query: string | undefined): boolean {
   return isMobileFrontendErrorRateQuery(query)
+    || isMobileTimeseriesMetricQuery(query)
     || (supportsAppFilter(query) && /^\s*fetch\s+user\.(?:events|sessions)\b/i.test(query ?? ""));
 }
 
@@ -143,6 +150,23 @@ function applyMobileAppFilter(query: string, metric: HeatMetricConfig): string {
   if (isMobileFrontendErrorRateQuery(query)) {
     const appName = metric.appScope?.trim();
     return query.replace(/\$\{appFilter\}/g, () => appName ? `frontend.name == ${JSON.stringify(appName)}` : "true");
+  }
+  if (isMobileTimeseriesMetricQuery(query)) {
+    const appName = metric.appScope?.trim();
+    if (!appName) return query;
+    const lines = query.split(/\r?\n/);
+    const tsIdx = lines.findIndex(line => /^\s*timeseries\b/i.test(line));
+    if (tsIdx < 0) return query;
+    let lastTsLine = tsIdx;
+    while (lastTsLine + 1 < lines.length && !/^\s*\|/.test(lines[lastTsLine + 1])) lastTsLine++;
+    if (!/\bby\s*:\s*\{/.test(lines.slice(tsIdx, lastTsLine + 1).join("\n"))) {
+      lines[lastTsLine] = lines[lastTsLine] + `, by:{dt.smartscape.frontend}`;
+    }
+    lines.splice(lastTsLine + 1, 0,
+      `| fieldsAdd __appName=coalesce(getNodeName(dt.smartscape.frontend), toString(dt.smartscape.frontend))`,
+      `| filter __appName == ${JSON.stringify(appName)}`
+    );
+    return lines.join("\n");
   }
   const source = /^\s*fetch\s+user\.(events|sessions)\b/i.exec(query)?.[1].toLowerCase();
   if (!source) throw new Error(`A mobile RUM query is required to scope ${metric.label}.`);

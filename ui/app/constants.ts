@@ -532,7 +532,39 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     frontendSessionErrorRateMetric("mobile"),
     mobileHeatMetric("Crashes", "countIf(error.has_crash == true, default:0)", "countIf(error.has_crash == true)"),
     mobileHeatMetric("Crash Rate", "avg(sessionRate, default:0)", "avg(sessionRate)", "coalesce(error.has_crash, false)"),
-    { ...mobileHeatMetric("Cold Start", "avg(app_start.cold.duration, default:0)", "avg(app_start.cold.duration)"), aggregation: "avg" as const, displayUnit: "ms", warningThreshold: 2000, criticalThreshold: 5000 },
+    {
+      label: "Cold Start",
+      metricKey: "dt.frontend.mobile.app_start.duration",
+      aggregation: "avg" as const,
+      type: "dql" as const,
+      isTraffic: false,
+      displayUnit: "ms",
+      warningThreshold: 2000,
+      criticalThreshold: 5000,
+      dimensionConfig: { dimensions: "frontend.name", label: "by App" },
+      exploreAppPath: "my.mobile.navigation.app",
+      drilldownLinkTemplate: `my.mobile.navigation.app/?app=\${row}`,
+      dqlQuery: `timeseries value=percentile(dt.frontend.mobile.app_start.duration, 75), interval:\${interval}, from:\${from}, to:\${to}, filter:(app_start.type == "cold")`,
+      drilldownQuery: `timeseries value=percentile(dt.frontend.mobile.app_start.duration, 75, scalar:true), from:\${from}, to:\${to}, by:{dt.smartscape.frontend}, filter:(app_start.type == "cold" and isNotNull(dt.smartscape.frontend))
+| fieldsAdd displayName=coalesce(getNodeName(dt.smartscape.frontend), toString(dt.smartscape.frontend)), value=toDouble(value)
+| filter isNotNull(displayName) and isNotNull(value)
+| sort value desc
+| limit 50
+| fieldsKeep displayName, value`,
+      drilldownHistoryQuery: `timeseries value=percentile(dt.frontend.mobile.app_start.duration, 75), interval:\${interval}, from:\${from}, to:\${to}, by:{dt.smartscape.frontend}, filter:(app_start.type == "cold" and isNotNull(dt.smartscape.frontend))
+| fieldsAdd appName=coalesce(getNodeName(dt.smartscape.frontend), toString(dt.smartscape.frontend))
+| filter appName == \${row}
+| fieldsKeep timeframe, value`,
+      drilldownDimensionQuery: `fetch user.sessions, from:\${from}, to:\${to}
+| filter dt.rum.application.type == "mobile"
+| expand frontend.name
+| filter frontend.name == \${row}
+| summarize value=count(), by:{country=geo.country.name, os=os.name}
+| filter isNotNull(value)`,
+      drilldownDimensionFirstLabel: "Country",
+      drilldownDimensionSecondLabel: "Operating system",
+      drilldownDimensionDisplayUnit: "count",
+    },
   ],
   network: [
     { label: "Bytes Sent", metricKey: "dt.process.network.bytes_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.bytes_tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.bytes_tx"), ...networkDetails("dt.process.network.bytes_tx"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops/explorer/Network" },

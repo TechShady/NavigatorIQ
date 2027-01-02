@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { getEnvironmentUrl } from "@dynatrace-sdk/app-environment";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import type { HeatMetricConfig, FtrPillId, FtrPillSettings } from "../types";
-import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDetailQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
+import { buildConversionAnalysisQueries, buildConversionDrilldownQuery, buildDqlDetailQuery, buildDqlDrilldownQuery, buildEntityBreakdownQuery, buildErrorRateSessionCountQuery, buildFrontendBreakdownQuery, buildFrontendHistoryQuery, buildMetricDimensionQuery, dimensionMetricKey, dqlHistoryChunks, followTheRedDimensions, frontendDimensionExpression, getMobileErrorDrilldownFrontend, isMobileSessionDrilldown, isMobileTimeseriesMetricQuery, makeDqlMetricFmt, makeMetricFmt, parseDqlDrilldownRecords, parseErrorRateSessionCounts, parseFrontendDimensionRecords, parseMetricDimensionRecords, resolveDqlTimeframeEnd } from "../queries";
 import { analysisWindow, AnalysisWindowControl } from "./AnalysisWindowControl";
 import { DEFAULT_HEAT_METRICS, FRONTEND_CHART_DIMENSIONS, isBuiltInRowQuery, resolveFtrPills, FTR_PILL_SECTIONS } from "../constants";
 import { executeDetailQuery, usesMobileSessionRows, withNoScanLimit } from "./DqlDrillData";
@@ -1472,7 +1472,7 @@ export function DqlExploreModal({ query, metric, personaLabel = "NavigatorIQ", f
     return !!builtIn && metric.label === builtIn.label && metric.dqlQuery === builtIn.dqlQuery && metric.drilldownQuery === builtIn.drilldownQuery;
   });
   const isMobileDqlMetric = !errorRatePersona && metric.type === "dql" &&
-    (metric.drilldownQuery?.includes("user.sessions") ?? false);
+    ((metric.drilldownQuery?.includes("user.sessions") ?? false) || isMobileTimeseriesMetricQuery(metric.dqlQuery));
   const sessionQuery = (errorRatePersona || isMobileDqlMetric) && parsedRows?.length
     ? buildErrorRateSessionCountQuery(parsedRows.map(row => row.displayName), activeRange.from, activeRange.to, isMobileDqlMetric || errorRatePersona === "mobile")
     : "";

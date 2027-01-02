@@ -1,6 +1,6 @@
 # NavigatorIQ Launcher — User Guide
 
-> **Version:** 0.4.221 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
+> **Version:** 0.4.289 | **Platform:** Dynatrace App Platform | **Type:** Community App (unofficial)
 
 ---
 
@@ -52,6 +52,9 @@ NavigatorIQ is not a replacement for Dynatrace. It is a **launch pad and triage 
 
 When you open NavigatorIQ for the first time you will see two things:
 
+![First-launch disclaimer modal](docs/screenshots/00_disclaimer.png)
+*NavigatorIQ shows an unofficial-community-app notice on first open. Check "Don't show this again" and click Continue.*
+
 1. **Disclaimer modal** — confirms this is an unofficial community app. Check *Don't show this again* and click **Continue** if you accept.
 2. **Persona Picker** — select the persona that matches your role. You can change this at any time from the header. If only one persona remains, it is selected automatically and the picker is skipped.
 
@@ -102,6 +105,9 @@ Click the **⟳** button in the header to re-run all queries without changing th
 
 NavigatorIQ ships with nine built-in personas. Switch between them using the persona chip in the header.
 
+![Persona picker dropdown showing all nine built-in personas](docs/screenshots/02_persona_picker.png)
+*Click the persona chip in the header to open the picker and switch roles at any time.*
+
 | Persona | Primary Focus |
 |---------|--------------|
 | **Developer** | Service error rate, response time, request volume |
@@ -118,11 +124,15 @@ Switching personas instantly updates the heat strip, assessment items, and intel
 
 ### Mobile Experience
 
-The built-in **Mobile Experience** persona is available without creating a custom persona. It includes five metrics: **Sessions**, **Errors**, **Crashes**, and **Crash Rate** use mobile `user.sessions`; **Errors per Active Session-Minute** uses frontend metrics. All five include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
+![Mobile Experience persona view showing heat strip scoped to a mobile app](docs/screenshots/12_mobile_main.png)
+*The Mobile Experience persona scopes the heat strip to a selected mobile application. The Healthy badge, problem count, and heat strip all reflect that app's telemetry.*
 
-All five metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Crash Rate** defaults to `%`. Recognizable older Mobile Error Rate defaults migrate to the current formula, including in clones; per-1,000 thresholds are divided by 1,000 and custom drill-down queries are kept. Use the persona's metric reset to restore built-in defaults.
+The built-in **Mobile Experience** persona is available without creating a custom persona. It includes six metrics: **Sessions**, **Errors**, **Crashes**, and **Crash Rate** use mobile `user.sessions`; **Errors per Active Session-Minute** uses frontend metrics; **Cold Start** tracks the P75 `dt.frontend.mobile.app_start.duration` metric filtered to cold-start type (in ms). All six include per-app Follow the Red queries, per-row history, and country/operating-system dimension queries.
+
+All six metrics default to **Mobile Navigation**. In Follow the Red, **Open in Dynatrace** passes the selected app name using `my.mobile.navigation.app/?app=${row}`. Mobile Navigation must be installed and accessible in the current tenant. **Crash Rate** defaults to `%`. Recognizable older Mobile Error Rate defaults migrate to the current formula, including in clones; per-1,000 thresholds are divided by 1,000 and custom drill-down queries are kept. Use the persona's metric reset to restore built-in defaults.
 
 - **Errors** sums session error counts; **Crashes** counts sessions containing a crash, not individual crash events.
+- **Cold Start** measures the 75th-percentile `dt.frontend.mobile.app_start.duration` metric for cold-start launches (filtered by `app_start.type == "cold"`). It is sourced from the Dynatrace metric store, not user sessions. The drilldown shows duration by app name (Smartscape entity), historical trends, and country/OS session distribution for the selected app. When a mobile app filter is selected, the query is scoped by app entity; otherwise all mobile apps are included. The dimension breakdown returns session counts by country and operating system as a coverage proxy.
 - **Errors per Active Session-Minute** divides non-crash `dt.frontend.error.count` errors by estimated active session-minutes. It filters to `MOBILE_APPLICATION` entities and excludes synthetic and null-user-type telemetry. **Crash Rate** remains an affected-session percentage: sessions with `error.has_crash == true` divided by all mobile sessions.
 - Error Rate is an exposure-normalized intensity measure, not a percentage or total error volume. Low-usage buckets can be volatile; null values and buckets with no active sessions display zero, which is not proof of healthy traffic. Compare the separate **Errors** metric for absolute volume. The country/OS breakdown counts error-bearing RUM events and may differ from the metric value. Crash Rate dimension summaries aggregate numerator and denominator session counts before calculating percentages. Donut size represents the denominator share, separately from the displayed crash rate.
 - If the Mobile Error Rate query returns no records, the assessment reports missing metric data rather than assuming a zero rate. Check metric availability, the timeframe, and any application or segment filters.
@@ -150,6 +160,9 @@ Digital Experience and its clones have a personal application filter under **Set
 ## 4. Understanding the Heat Strip
 
 The heat strip is the central element of NavigatorIQ. It compresses all of your heat metrics into a single color-coded timeline.
+
+![NavigatorIQ main view — Developer persona showing heat strip, assessment, and intelligence narrative](docs/screenshots/01_main_view.png)
+*The main view: persona chip and timeframe in the header, Activity Heat strip with colored bars, and collapsed assessment sections below.*
 
 ### How it works
 
@@ -206,6 +219,9 @@ Click **✕ Exit zoom** in the banner to return to the selected timeframe.
 ## 5. NavigatorIQ Launcher Intelligence
 
 Expand **Timeframe Assessment** below the heat strip for the **NavigatorIQ Launcher Intelligence** narrative, a plain-language summary of the current assessment.
+
+![Intelligence narrative showing ranked findings with recommendations](docs/screenshots/03_intelligence_narrative.png)
+*Expanding Timeframe Assessment reveals the intelligence narrative: each critical finding ranked by severity with a suggested next step and quick-access buttons.*
 
 ### What the narrative includes
 
@@ -271,7 +287,10 @@ Click any bar in the heat strip to open **Bucket Diagnosis** — a draggable, sc
 
 ## 8. Follow the Red — Metric Drill-Down
 
-Select a heat-strip bucket, then click **Follow the Red** on an eligible metric row. When the heat query returns usable timestamps, the range defaults to **Bucket**, using that metric's returned bucket boundaries. Switch to **Timeframe** to use the entire selected or zoomed window. If timestamps are unavailable (for example, some scalar or custom queries), the row displays a notice and Follow the Red uses the full timeframe instead of guessing. The selected range is fixed while Follow the Red is open and does not change the app's active timeframe. Standard metrics can show entities or configured dimensions; DQL metrics need a supported automatic breakdown or a configured drill-down query.
+Select a heat-strip bucket, then click **Follow the Red** on an eligible metric row. When the heat query returns usable timestamps, the range defaults to **Bucket**, using that metric's returned bucket boundaries.
+
+![Follow the Red panel showing ranked services with drill-down chips](docs/screenshots/05_follow_the_red.png)
+*Follow the Red shows top contributors for the selected metric and bucket. Each row includes Anomaly, Diagnose, Impact, Heatmap, Baseline, Forecast, and Simulate chips for deep investigation.* Switch to **Timeframe** to use the entire selected or zoomed window. If timestamps are unavailable (for example, some scalar or custom queries), the row displays a notice and Follow the Red uses the full timeframe instead of guessing. The selected range is fixed while Follow the Red is open and does not change the app's active timeframe. Standard metrics can show entities or configured dimensions; DQL metrics need a supported automatic breakdown or a configured drill-down query.
 
 Impact retries oversized trace-call joins in smaller callee-service groups, keeping the caller's full-window traced-request denominator. If a single callee still exceeds the join limit or the retry budget is exhausted, narrow the timeframe; incomplete results are not presented as complete.
 
@@ -322,6 +341,9 @@ Hotness Assist excludes missing or invalid buckets and buckets where every metri
 The timeline omits no-data bars while retaining original bucket positions and numbers, so gaps do not shift W1/B1 labels or merge separate spike episodes. A data gap is not treated as recovery. If no eligible buckets remain, the panel reports no data instead of a healthy baseline.
 
 **Hotness Assist** is the deepest analysis view in NavigatorIQ. Open it by clicking **🔥 Hotness Assist** in the heat strip header. The panel is draggable.
+
+![Hotness Assist panel showing KPI tiles, analysis, and timeline](docs/screenshots/06_hotness_assist.png)
+*Hotness Assist shows KPI tiles (W1/W2 spike windows, B1/B2 baselines), trend analysis, and a full timeline with all metrics overlaid.*
 
 ### KPI tiles (top row)
 
@@ -464,6 +486,9 @@ Use **Heatmap** on an eligible Follow the Red row to open a **KPI Heatmap** — 
 
 Click **Forecast** above the heat strip for **Hotness Forecast**, or click **Forecast** on an eligible Follow the Red row for a metric or group forecast. Both project trends using statistical models.
 
+![Hotness Forecast panel showing seasonal model with 14-day analysis and 7-day forecast](docs/screenshots/08_forecast.png)
+*Hotness Forecast uses a Seasonal (Hour-of-Day) model. The "Now" marker divides historical Z-scores (left) from forecast confidence band (right). 60% model confidence shown.*
+
 ### Available models
 
 | Model | Best For |
@@ -532,6 +557,9 @@ The generated workflow runs **every Monday at 8:00 AM** and:
 ## 15. Settings — Personal
 
 Personal settings are saved to your Dynatrace user state. They are private to you and do not affect other users. Open with the **⚙️** button in the header.
+
+![Settings panel — Heat Metrics tab showing per-persona metric configuration](docs/screenshots/09a_settings_general.png)
+*The Settings Heat Metrics tab lets you configure which DQL queries drive each persona's heat strip, and set warning/critical thresholds per metric.*
 
 ### Assessment Thresholds
 
@@ -1006,7 +1034,7 @@ This is the recommended flow for using NavigatorIQ during an active incident.
 | Network Admin | Bytes Sent/Received, Packets Sent/Received, Retransmissions |
 | DevOps / CI/CD | Error Count, Response Time, Request Volume, Error Rate, CPU, Memory, Log Errors |
 | Digital Experience | LCP, Duration, TTFB, INP, CLS, Errors, Error Rate, Requests |
-| Mobile Experience | Sessions, Errors, Error Rate, Crashes, Crash Rate |
+| Mobile Experience | Sessions, Errors, Error Rate, Crashes, Crash Rate, Cold Start |
 | K8s | Container CPU and Memory metrics, requests, limits, allocatable capacity, OOMKills |
 
 ---
