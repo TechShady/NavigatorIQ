@@ -241,9 +241,10 @@ export function buildEntityBreakdownQuery(metricKey: string, entityField: string
   const configuredRatio = metric?.type === "ratio" && metric.denominatorKey;
   if (metric?.type === "ratio" && !metric.denominatorKey) throw new Error("A denominator metric is required for a ratio breakdown.");
   const count = ["dt.service.request.failure_count", "dt.service.request.count"].includes(metricKey);
+  const isRequestCount = metricKey === "dt.service.request.count";
   const key = dimensionMetricKey(metricKey);
   const isServiceMetric = metricKey.startsWith("dt.service.");
-  const addRequestCount = isServiceMetric && !ratio && !configuredRatio && !count;
+  const addRequestCount = isServiceMetric && !ratio && !configuredRatio && !isRequestCount;
   const aggregation = ratio
     ? "failures=sum(dt.service.request.failure_count, scalar:true, default:0), requests=sum(dt.service.request.count, scalar:true)"
     : configuredRatio

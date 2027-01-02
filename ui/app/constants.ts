@@ -342,6 +342,46 @@ function networkDrilldown(metricKey: string): string {
 | limit 50`;
 }
 
+function platformHostDrilldown(metricKey: string, aggregation: string): string {
+  return `timeseries value=${aggregation}(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{dt.smartscape.host}
+| filter isNotNull(dt.smartscape.host) and isNotNull(value)
+| fields displayName=concat(coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), " [", toString(dt.smartscape.host), "]"), entityId=toString(dt.smartscape.host), value
+| sort value desc
+| limit 50`;
+}
+
+function platformDiskDrilldown(metricKey: string, aggregation: string): string {
+  return `timeseries value=${aggregation}(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{dt.entity.disk}
+| filter isNotNull(dt.entity.disk) and isNotNull(value)
+| fields displayName=concat(coalesce(getNodeName(dt.entity.disk), toString(dt.entity.disk)), " [", toString(dt.entity.disk), "]"), entityId=toString(dt.entity.disk), value
+| sort value desc
+| limit 50`;
+}
+
+function platformProcessDrilldown(metricKey: string, aggregation: string): string {
+  return `timeseries value=${aggregation}(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{dt.smartscape.process}
+| filter isNotNull(dt.smartscape.process) and isNotNull(value)
+| fields displayName=concat(coalesce(getNodeName(dt.smartscape.process), toString(dt.smartscape.process)), " [", toString(dt.smartscape.process), "]"), entityId=toString(dt.smartscape.process), value
+| sort value desc
+| limit 50`;
+}
+
+function k8sNamespaceDrilldown(metricKey: string, aggregation: string): string {
+  return `timeseries value=${aggregation}(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{k8s.namespace.name}
+| filter isNotNull(k8s.namespace.name) and isNotNull(value)
+| fields displayName=toString(k8s.namespace.name), value
+| sort value desc
+| limit 50`;
+}
+
+function k8sNodeDrilldown(metricKey: string, aggregation: string): string {
+  return `timeseries value=${aggregation}(${metricKey}, scalar:true), from:\${from}, to:\${to}, by:{k8s.node.name}
+| filter isNotNull(k8s.node.name) and isNotNull(value)
+| fields displayName=toString(k8s.node.name), value
+| sort value desc
+| limit 50`;
+}
+
 const DB_ROW = `concat(toString(db.system), " / ", coalesce(toString(db.namespace), "Unknown database"))`;
 const NETWORK_ROW = `concat(coalesce(getNodeName(dt.smartscape.host), toString(dt.smartscape.host)), " [", toString(dt.smartscape.host), "]")`;
 
@@ -498,15 +538,15 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     { label: "Memory Saturation", metricKey: "dt.host.memory.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" } },
   ],
   platform: [
-    { label: "CPU Usage", metricKey: "dt.host.cpu.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops" },
-    { label: "Memory Usage", metricKey: "dt.host.memory.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops" },
-    { label: "Disk Usage", metricKey: "dt.host.disk.used.percent", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.host.disk.used.percent), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops" },
-    { label: "Disk Read", metricKey: "dt.host.disk.read_time", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.host.disk.read_time), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "ms", warningThreshold: 50, criticalThreshold: 100, exploreAppPath: "dynatrace.infraops" },
-    { label: "Disk Write", metricKey: "dt.host.disk.write_time", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.host.disk.write_time), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "ms", warningThreshold: 50, criticalThreshold: 100, exploreAppPath: "dynatrace.infraops" },
-    { label: "Network Bytes Sent", metricKey: "dt.host.net.bytes_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.host.net.bytes_tx), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
-    { label: "Network Bytes Rec", metricKey: "dt.host.net.bytes_rx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.host.net.bytes_rx), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
-    { label: "Process CPU", metricKey: "dt.process.cpu.usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.process.cpu.usage), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops" },
-    { label: "Process Memory", metricKey: "dt.process.memory.usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.process.memory.usage), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
+    { label: "CPU Usage", metricKey: "dt.host.cpu.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" } },
+    { label: "Memory Usage", metricKey: "dt.host.memory.usage", aggregation: "avg", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops", dimensionConfig: { dimensions: "dt.smartscape.host", label: "by Host" } },
+    { label: "Disk Usage", metricKey: "dt.host.disk.used.percent", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.host.disk.used.percent), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformDiskDrilldown("dt.host.disk.used.percent", "avg"), isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 90, exploreAppPath: "dynatrace.infraops" },
+    { label: "Disk Read", metricKey: "dt.host.disk.read_time", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.host.disk.read_time), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformDiskDrilldown("dt.host.disk.read_time", "avg"), isTraffic: false, displayUnit: "ms", warningThreshold: 50, criticalThreshold: 100, exploreAppPath: "dynatrace.infraops" },
+    { label: "Disk Write", metricKey: "dt.host.disk.write_time", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.host.disk.write_time), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformDiskDrilldown("dt.host.disk.write_time", "avg"), isTraffic: false, displayUnit: "ms", warningThreshold: 50, criticalThreshold: 100, exploreAppPath: "dynatrace.infraops" },
+    { label: "Network Bytes Sent", metricKey: "dt.host.net.bytes_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.host.net.bytes_tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformHostDrilldown("dt.host.net.bytes_tx", "sum"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
+    { label: "Network Bytes Rec", metricKey: "dt.host.net.bytes_rx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.host.net.bytes_rx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformHostDrilldown("dt.host.net.bytes_rx", "sum"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
+    { label: "Process CPU", metricKey: "dt.process.cpu.usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.process.cpu.usage), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformProcessDrilldown("dt.process.cpu.usage", "avg"), isTraffic: false, displayUnit: "pct", warningThreshold: 70, criticalThreshold: 85, exploreAppPath: "dynatrace.infraops" },
+    { label: "Process Memory", metricKey: "dt.process.memory.usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.process.memory.usage), interval:${interval}, from:${from}, to:${to}", drilldownQuery: platformProcessDrilldown("dt.process.memory.usage", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.infraops" },
   ],
   dba: [
     { label: "Query Volume", metricKey: "", aggregation: "sum", type: "dql", dqlQuery: DB_QUERY_VOLUME_DQL, drilldownQuery: databaseDrilldown("count()"), ...databaseDetails("value=count()", "count()"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.database.overview" },
@@ -574,16 +614,16 @@ export const DEFAULT_HEAT_METRICS: Record<PersonaId, HeatMetricConfig[]> = {
     { label: "Retransmissions", metricKey: "dt.process.network.packets.re_tx", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.process.network.packets.re_tx), interval:${interval}, from:${from}, to:${to}", drilldownQuery: networkDrilldown("dt.process.network.packets.re_tx"), ...networkDetails("dt.process.network.packets.re_tx"), isTraffic: false, displayUnit: "count", warningThreshold: 50, criticalThreshold: 200, exploreAppPath: "dynatrace.infraops/explorer/Network" },
   ],
   k8s: [
-    { label: "Container CPU Usage", metricKey: "dt.kubernetes.container.cpu_usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.cpu_usage), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 95, exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container CPU Throttled", metricKey: "dt.kubernetes.container.cpu_throttled", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.cpu_throttled), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "pct", warningThreshold: 50, criticalThreshold: 80, exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container CPU Requests", metricKey: "dt.kubernetes.container.requests_cpu", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.requests_cpu), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container CPU Limits", metricKey: "dt.kubernetes.container.limits_cpu", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.limits_cpu), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container CPU Alloc", metricKey: "dt.kubernetes.node.cpu_allocatable", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.node.cpu_allocatable), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container Memory", metricKey: "dt.kubernetes.container.memory_working_set", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.memory_working_set), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container Memory Requests", metricKey: "dt.kubernetes.container.requests_memory", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.requests_memory), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container Memory Limits", metricKey: "dt.kubernetes.container.limits_memory", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.limits_memory), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "Container Memory Alloc", metricKey: "dt.kubernetes.node.memory_allocatable", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.node.memory_allocatable), interval:${interval}, from:${from}, to:${to}", isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
-    { label: "OOMKill Events", metricKey: "dt.kubernetes.container.oom_kills", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.kubernetes.container.oom_kills), interval:${interval}, from:${from}, to:${to}", isTraffic: false, displayUnit: "count", warningThreshold: 1, criticalThreshold: 3, exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container CPU Usage", metricKey: "dt.kubernetes.container.cpu_usage", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.cpu_usage), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.cpu_usage", "avg"), isTraffic: false, displayUnit: "pct", warningThreshold: 80, criticalThreshold: 95, exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container CPU Throttled", metricKey: "dt.kubernetes.container.cpu_throttled", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.cpu_throttled), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.cpu_throttled", "avg"), isTraffic: false, displayUnit: "pct", warningThreshold: 50, criticalThreshold: 80, exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container CPU Requests", metricKey: "dt.kubernetes.container.requests_cpu", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.requests_cpu), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.requests_cpu", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container CPU Limits", metricKey: "dt.kubernetes.container.limits_cpu", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.limits_cpu), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.limits_cpu", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container CPU Alloc", metricKey: "dt.kubernetes.node.cpu_allocatable", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.node.cpu_allocatable), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNodeDrilldown("dt.kubernetes.node.cpu_allocatable", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container Memory", metricKey: "dt.kubernetes.container.memory_working_set", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.memory_working_set), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.memory_working_set", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container Memory Requests", metricKey: "dt.kubernetes.container.requests_memory", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.requests_memory), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.requests_memory", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container Memory Limits", metricKey: "dt.kubernetes.container.limits_memory", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.container.limits_memory), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNamespaceDrilldown("dt.kubernetes.container.limits_memory", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "Container Memory Alloc", metricKey: "dt.kubernetes.node.memory_allocatable", aggregation: "avg", type: "dql", dqlQuery: "timeseries value=avg(dt.kubernetes.node.memory_allocatable), interval:${interval}, from:${from}, to:${to}", drilldownQuery: k8sNodeDrilldown("dt.kubernetes.node.memory_allocatable", "avg"), isTraffic: true, displayUnit: "count", exploreAppPath: "dynatrace.kubernetes" },
+    { label: "OOMKill Events", metricKey: "dt.kubernetes.container.oom_kills", aggregation: "sum", type: "dql", dqlQuery: "timeseries value=sum(dt.kubernetes.container.oom_kills), interval:${interval}, from:${from}, to:${to}", drilldownQuery: `timeseries value=sum(dt.kubernetes.container.oom_kills, scalar:true), from:\${from}, to:\${to}, by:{k8s.namespace.name, k8s.pod.name}\n| filter isNotNull(k8s.namespace.name) and isNotNull(k8s.pod.name) and isNotNull(value)\n| fields displayName=concat(toString(k8s.namespace.name), " / ", toString(k8s.pod.name)), value\n| sort value desc\n| limit 50`, isTraffic: false, displayUnit: "count", warningThreshold: 1, criticalThreshold: 3, exploreAppPath: "dynatrace.kubernetes" },
   ],
   security: [],
   devops: [
