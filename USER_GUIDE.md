@@ -196,6 +196,16 @@ The final incomplete heat bucket is excluded. The comparison assumes the problem
 
 In **Problem Assessment** and **Deployment Assessment**, select a bucket row to open the same **Bucket Diagnosis** as the heat strip. Rows show the before, bucket, and after heat scores and the change between before and after. Rows cannot be opened when the timelines have different lengths or the corresponding heat bucket is unavailable, including the final incomplete bucket. Deployment heat changes are associations, not proof of cause or health impact.
 
+![Problem Assessment showing Davis problems with before/after heat comparisons](docs/screenshots/03b_problem_assessment.png)
+*Problem Assessment lists each Davis Problem that opened in the timeframe, comparing heat in the bucket before and after the event.*
+
+### Deployment Assessment
+
+Expand **Deployment Assessment** below the heat strip to see deployment events detected during the selected timeframe alongside their heat context. Select a **Last 7 days** (or longer) timeframe to surface deployment activity across a meaningful window.
+
+![Deployment Assessment showing deployment events with heat context](docs/screenshots/03c_deployment_assessment.png)
+*Deployment Assessment shows each detected deployment event with before/after heat scores. Use this to correlate "did we deploy around the time heat spiked?" without leaving the app.*
+
 ### Interacting with the heat strip
 
 | Action | Result |
@@ -220,8 +230,11 @@ Click **✕ Exit zoom** in the banner to return to the selected timeframe.
 
 Expand **Timeframe Assessment** below the heat strip for the **NavigatorIQ Launcher Intelligence** narrative, a plain-language summary of the current assessment.
 
+![Timeframe Assessment section expanded showing ranked findings](docs/screenshots/03_timeframe_assessment.png)
+*Timeframe Assessment expanded — critical and warning findings ranked by severity, each with a suggested next step.*
+
 ![Intelligence narrative showing ranked findings with recommendations](docs/screenshots/03_intelligence_narrative.png)
-*Expanding Timeframe Assessment reveals the intelligence narrative: each critical finding ranked by severity with a suggested next step and quick-access buttons.*
+*The intelligence narrative provides a plain-language summary: each critical finding with metric value, trend direction, and quick-access investigation buttons.*
 
 ### What the narrative includes
 
@@ -301,6 +314,39 @@ Host, service, process, and Kubernetes namespace dimensions use Smartscape ident
 In **Settings → General**, use **Follow the Red pill order and visibility** to show or hide row actions and reorder them by dragging or using the move buttons. Save Changes applies this personal setting across personas; the actions offered still depend on the row.
 
 Available row actions include **Open in Dynatrace**, **Forecast**, **Diagnose**, **Deep Dive**, **Baseline**, **Heatmap**, **Dimension**, **Impact**, **Anomaly**, and **Simulate**. Availability and detail depend on the metric, configured queries and data. Digital Experience can show geographic and browser dimensions; Mobile Experience supports country and operating-system breakdowns. Mobile session drill results are limited by reported telemetry and ingestion delay; see section 15 for details.
+
+#### Triage pills
+
+![Diagnose sub-panel showing root cause signals and recommended next step](docs/screenshots/05b_ftr_diagnose.png)
+***Diagnose** — scans 30 days of history for anomalous patterns, leading indicators, and dimensional breakdowns. Includes an AI-powered Intelligence section when enabled.*
+
+![Anomaly Detection sub-panel showing anomaly signals](docs/screenshots/05c_ftr_anomaly.png)
+***Anomaly** — runs Davis Anomaly Detection on the selected entity and metric over the analysis window.*
+
+![Impact sub-panel showing blast radius topology](docs/screenshots/05d_ftr_impact.png)
+***Impact** — maps the Smartscape blast radius: which upstream services and users are affected by the selected entity's degradation.*
+
+#### Investigate pills
+
+![Deep Dive sub-panel showing spike analysis with recurrence and confidence intervals](docs/screenshots/05e_ftr_deepdive.png)
+***Deep Dive** — spike analysis with recurrence history, leading indicators, metric pairs, and chronological watchpoint evaluation.*
+
+![KPI Heatmap sub-panel showing day-by-hour calendar for the selected entity](docs/screenshots/05f_ftr_heatmap.png)
+***Heatmap** — day × hour KPI calendar scoped to the selected entity and metric.*
+
+![Baseline sub-panel showing metric vs historical baseline](docs/screenshots/05g_ftr_baseline.png)
+***Baseline** — compares the selected metric against its 30-day historical baseline with confidence intervals.*
+
+![Dimension sub-panel showing breakdown by configured dimension](docs/screenshots/05h_ftr_dimension.png)
+***Dimension** — breaks the metric down by the configured dimension (service, app, host, etc.) over the analysis window.*
+
+#### Predict pills
+
+![Forecast sub-panel showing trend projection](docs/screenshots/05i_ftr_forecast.png)
+***Forecast** — projects the metric trend using statistical models to estimate whether the anomaly will self-correct or worsen.*
+
+![Simulate sub-panel showing traffic change scenario](docs/screenshots/05j_ftr_simulate.png)
+***Simulate** — models how the metric would behave under a traffic change scenario using aligned hourly history.*
 
 **Diagnose**, **Baseline**, **Anomaly**, **Heatmap**, **Dimension**, **Impact**, and row-level **Deep Dive** default to 30 days ending at the selected range's end. Enter 1–365 analysis days and apply to requery. Diagnose also reports dimensions from the selected bucket or timeframe when supported. Impact's priority and displayed metric value refer to the selected row, while its evidence uses the analysis window. Session-based histories may exclude the most recent two hours for ingestion. Forecast keeps its own controls; Skills uses the selected range. Longer analysis windows can scan more data, take longer or exceed retention.
 
